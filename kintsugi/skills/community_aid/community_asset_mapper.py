@@ -16,6 +16,11 @@ This chip enables asset-based community development by:
 - Mapping organizational assets (services, programs)
 - Identifying gaps and opportunities for community resilience
 
+An asset's address may be a person's home (a member's tools, vehicle or spare room), so searches, lists and maps show
+anyone but the asset's owner, admins included, only its coarse area, and a map point computed from that area's label
+alone, shared by every asset in the area (kintsugi.skills.location_privacy). Nothing computed from the address reaches
+them: not its geocoded point, nor whether it could be geocoded. A text search does not match on addresses.
+
 Example usage:
     from kintsugi.skills.community_aid import CommunityAssetMapperChip
     from kintsugi.skills import SkillRequest, SkillContext, register_chip
@@ -47,6 +52,7 @@ from uuid import uuid4
 
 from kintsugi.skills.base import consent_given
 from kintsugi.skills.base import org_scoped  # records kept per organisation
+from kintsugi.skills.location_privacy import area_hints, area_point, coarse_area
 from kintsugi.skills import (
     BaseSkillChip,
     EFEWeights,
@@ -134,6 +140,7 @@ class CommunityAsset:
     usage_count: int = 0
     ratings: list[int] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
+    area: str | None = None  # the coarse location everyone but the owner sees (kintsugi.skills.location_privacy)
 
 
 @dataclass
@@ -259,7 +266,8 @@ class CommunityAssetMapperChip(BaseSkillChip):
             asset_type: Type of asset (space, equipment, etc.)
             name: Asset name
             description: Description
-            address: Physical address
+            address: Physical address, possibly a member's home; only the owner sees it
+            neighbourhood / postcode: The coarse area everyone else sees (optional)
             categories: List of categories
             availability: Availability description
             capacity: Capacity info (optional)
@@ -278,6 +286,7 @@ class CommunityAssetMapperChip(BaseSkillChip):
             contact_phone=request.entities.get("contact_phone", ""),
             availability=request.entities.get("availability", ""),
             capacity=request.entities.get("capacity"),
+            **area_hints(request.entities),
         )
 
         return SkillResponse(
@@ -291,7 +300,8 @@ class CommunityAssetMapperChip(BaseSkillChip):
                 "asset_type": asset.asset_type.value,
                 "name": asset.name,
                 "categories": [c.value for c in asset.categories],
-                "geo_location": {
+                "area": asset.area,
+                "geo_location": {  # the owner's own record, in full
                     "lat": asset.geo_location.latitude,
                     "lng": asset.geo_location.longitude,
                 } if asset.geo_location else None,
@@ -308,7 +318,7 @@ class CommunityAssetMapperChip(BaseSkillChip):
         """Handle searching for community assets.
 
         Entities expected:
-            query: Search query text
+            query: Search query text (matched on name, description and area, never the address)
             asset_type: Filter by type (optional)
             categories: Filter by categories (optional)
             location: Near this address (optional)
@@ -335,9 +345,10 @@ class CommunityAssetMapperChip(BaseSkillChip):
 
         summary_lines = [f"Found {len(results)} asset(s):"]
         for asset in results[:10]:  # Top 10
+            place = asset.address if self._owns_asset(asset, context.user_id) else asset.area
             summary_lines.append(
                 f"\n- {asset.name} ({asset.asset_type.value})\n"
-                f"  {asset.address}\n"
+                f"  {place or 'area not given'}\n"
                 f"  Categories: {', '.join(c.value for c in asset.categories[:3])}"
             )
 
@@ -345,7 +356,7 @@ class CommunityAssetMapperChip(BaseSkillChip):
             content="\n".join(summary_lines),
             success=True,
             data={
-                "assets": [self._asset_to_dict(a) for a in results],
+                "assets": [self._asset_to_dict(a, context.user_id) for a in results],
                 "count": len(results),
             },
         )
@@ -376,6 +387,7 @@ class CommunityAssetMapperChip(BaseSkillChip):
             radius_km=request.entities.get("radius_km", 10.0),
             categories=request.entities.get("categories"),
             output_format=request.entities.get("format", "summary"),
+            viewer=context.user_id,
         )
 
         return SkillResponse(
@@ -528,6 +540,8 @@ class CommunityAssetMapperChip(BaseSkillChip):
         contact_phone: str = "",
         availability: str = "",
         capacity: str | None = None,
+        neighbourhood: str | None = None,
+        postcode: str | None = None,
     ) -> CommunityAsset:
         """Add a new community asset.
 
@@ -543,6 +557,7 @@ class CommunityAssetMapperChip(BaseSkillChip):
             contact_phone: Contact phone
             availability: Availability description
             capacity: Capacity information
+            neighbourhood, postcode: The coarse area shown in place of the address
 
         Returns:
             The created CommunityAsset
@@ -569,6 +584,7 @@ class CommunityAssetMapperChip(BaseSkillChip):
             created_at=now,
             updated_at=now,
             status=AssetStatus.UNDER_REVIEW,
+            area=coarse_area(address, neighbourhood=neighbourhood, postcode=postcode),
         )
 
         self._assets[asset.id] = asset
@@ -610,10 +626,10 @@ class CommunityAssetMapperChip(BaseSkillChip):
                 if not any(c in asset_cats for c in categories):
                     continue
 
-            # Text search
+            # Text search, never on the address: a hit would confirm a guessed address
             if query:
                 query_lower = query.lower()
-                searchable = f"{asset.name} {asset.description} {asset.address}".lower()
+                searchable = f"{asset.name} {asset.description} {asset.area or ''}".lower()
                 if query_lower not in searchable:
                     continue
 
@@ -635,6 +651,8 @@ class CommunityAssetMapperChip(BaseSkillChip):
         radius_km: float = 10.0,
         categories: list[str] | None = None,
         output_format: str = "summary",
+        *,
+        viewer: str | None = None,
     ) -> dict[str, Any]:
         """Generate asset map data.
 
@@ -643,6 +661,8 @@ class CommunityAssetMapperChip(BaseSkillChip):
             radius_km: Map radius
             categories: Filter by categories
             output_format: Output format
+            viewer: The caller's acting user: their own assets are shown in full, every other asset by its area and
+                the area's point (no viewer: every asset coarse)
 
         Returns:
             Map data dictionary
@@ -662,19 +682,18 @@ class CommunityAssetMapperChip(BaseSkillChip):
                     category_breakdown[cat.value] = []
                 category_breakdown[cat.value].append(asset.id)
 
-        # Build GeoJSON features if requested
+        # Build GeoJSON features if requested: an asset is on the map when the viewer may see a point for it (its own
+        # geocoded one for its owner, its area's for anyone else)
         geojson_features = []
         if output_format == "geojson":
             for asset in assets:
-                if asset.geo_location:
+                point = self._point(asset, viewer)
+                if point is not None:
                     geojson_features.append({
                         "type": "Feature",
                         "geometry": {
                             "type": "Point",
-                            "coordinates": [
-                                asset.geo_location.longitude,
-                                asset.geo_location.latitude,
-                            ],
+                            "coordinates": [point["lng"], point["lat"]],
                         },
                         "properties": {
                             "id": asset.id,
@@ -695,7 +714,7 @@ class CommunityAssetMapperChip(BaseSkillChip):
                 "type": "FeatureCollection",
                 "features": geojson_features,
             } if output_format == "geojson" else None,
-            "assets": [self._asset_to_dict(a) for a in assets] if output_format == "list" else None,
+            "assets": [self._asset_to_dict(a, viewer) for a in assets] if output_format == "list" else None,
         }
 
     async def inventory_skills(
@@ -821,7 +840,8 @@ class CommunityAssetMapperChip(BaseSkillChip):
     # Helper methods
 
     async def _geocode_address(self, address: str) -> GeoLocation | None:
-        """Geocode an address (simulated).
+        """Geocode an address (simulated). Only the asset's owner ever sees the result: being a function of the address,
+        it is never shown to anyone else.
 
         In production, this would call a real geocoding API.
         """
@@ -839,24 +859,39 @@ class CommunityAssetMapperChip(BaseSkillChip):
 
         return GeoLocation(latitude=lat, longitude=lng)
 
-    def _asset_to_dict(self, asset: CommunityAsset) -> dict[str, Any]:
-        """Convert asset to dictionary."""
-        return {
+    @staticmethod
+    def _owns_asset(asset: CommunityAsset, viewer: str | None) -> bool:
+        """Whether *viewer* (the acting user; lookups are already inside the org) owns the asset, whatever their role."""
+        return viewer is not None and asset.owner_id == viewer
+
+    def _point(self, asset: CommunityAsset, viewer: str | None) -> dict[str, float] | None:
+        """The asset's map point as *viewer* may see it, or None. Its owner gets the point its address was geocoded to.
+        Anyone else gets its area's point (location_privacy.area_point), computed from the area label alone: the same
+        for every asset in the area, and the same whatever the address, even when there is none."""
+        if self._owns_asset(asset, viewer):
+            geo = asset.geo_location
+            return {"lat": geo.latitude, "lng": geo.longitude} if geo else None
+        return area_point(asset.area)
+
+    def _asset_to_dict(self, asset: CommunityAsset, viewer: str | None) -> dict[str, Any]:
+        """An asset as *viewer* may see it: the area for all; the address and its geocoded point only for its owner, and
+        the area's point for anyone else."""
+        view = {
             "id": asset.id,
             "type": asset.asset_type.value,
             "name": asset.name,
             "description": asset.description,
-            "address": asset.address,
+            "area": asset.area,
             "categories": [c.value for c in asset.categories],
             "availability": asset.availability,
             "capacity": asset.capacity,
             "status": asset.status.value,
             "verified": asset.verified,
-            "geo": {
-                "lat": asset.geo_location.latitude,
-                "lng": asset.geo_location.longitude,
-            } if asset.geo_location else None,
+            "geo": self._point(asset, viewer),
         }
+        if self._owns_asset(asset, viewer):
+            view["address"] = asset.address
+        return view
 
     async def get_bdi_context(
         self,
