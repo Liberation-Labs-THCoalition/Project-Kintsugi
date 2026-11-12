@@ -267,7 +267,7 @@ async def test_a_needs_status_shows_its_address_to_its_owner_only(run):
         assert address not in r.text, other
         coarse(r.json()["data"], "Fruitvale")
     own = await call("alice", "aid_status", need_id=need_id)
-    assert (own.json()["data"]["location"], own.json()["data"].get("area")) == (address, "Fruitvale")
+    assert (own.json()["data"].get("location"), own.json()["data"].get("area")) == (address, "Fruitvale")
 
 
 async def test_a_status_change_reply_shows_the_address_to_the_owner_only(run):
@@ -276,7 +276,7 @@ async def test_a_status_change_reply_shows_the_address_to_the_owner_only(run):
     need_id = await post_need(call, "alice", address, neighbourhood="Fruitvale")
 
     own = await call("alice", "aid_status", need_id=need_id, new_status="pending")
-    assert own.json()["success"] is True and own.json()["data"]["location"] == address
+    assert own.json()["success"] is True and own.json()["data"].get("location") == address
     by_admin = await call("admin", "aid_status", need_id=need_id, new_status="pending")
     assert by_admin.json()["success"] is True
     assert address not in by_admin.text
@@ -294,14 +294,13 @@ async def test_the_own_list_holds_the_callers_records_in_full_and_no_one_elses(r
     bob_need = await post_need(call, "bob", b_need)
 
     mine = await call("alice", "aid_status")
-    [need] = mine.json()["data"]["needs"]
-    [offer] = mine.json()["data"]["offers"]
-    assert (need["id"], need["location"], need.get("area")) == (alice_need, a_need, "Fruitvale")
-    assert (offer["id"], offer["location"], offer.get("area")) == (alice_offer, a_offer, "Fruitvale")
+    needs, offers = mine.json()["data"]["needs"], mine.json()["data"]["offers"]
+    assert [(n["id"], n.get("location"), n.get("area")) for n in needs] == [(alice_need, a_need, "Fruitvale")]
+    assert [(o["id"], o.get("location"), o.get("area")) for o in offers] == [(alice_offer, a_offer, "Fruitvale")]
     assert b_need not in mine.text
 
     bobs = await call("bob", "aid_status")
-    assert [(n["id"], n["location"]) for n in bobs.json()["data"]["needs"]] == [(bob_need, b_need)]
+    assert [(n["id"], n.get("location")) for n in bobs.json()["data"]["needs"]] == [(bob_need, b_need)]
     assert bobs.json()["data"]["offers"] == []
     assert a_need not in bobs.text and a_offer not in bobs.text
 
@@ -330,7 +329,7 @@ async def test_the_needs_matching_an_offer_show_each_owner_alone_its_address(run
         coarse(views[need_c], "94601")
         coarse(views[need_d], None)
         if who == "alice":                                        # her own need, in full
-            assert (views[need_a]["location"], views[need_a].get("area")) == (a, "Fruitvale")
+            assert (views[need_a].get("location"), views[need_a].get("area")) == (a, "Fruitvale")
         else:
             assert a not in r.text, who
             coarse(views[need_a], "Fruitvale")
@@ -422,8 +421,8 @@ async def test_an_assets_address_reaches_only_its_owner(run):
     responses, geo = await views_of(am, "sam", name)
     assert address in responses[0].json()["content"]                       # the search text names it to her
     for r in responses[:2]:
-        [view] = [v for v in r.json()["data"]["assets"] if v["id"] == added["asset_id"]]
-        assert (view["address"], view["geo"], view.get("area")) == (address, own, "Fruitvale")
+        views = [v for v in r.json()["data"]["assets"] if v["id"] == added["asset_id"]]
+        assert [(v.get("address"), v["geo"], v.get("area")) for v in views] == [(address, own, "Fruitvale")]
     assert geo["geojson"][added["asset_id"]] == own
     assert added.get("area") == "Fruitvale"
 
@@ -516,6 +515,6 @@ async def test_no_function_of_an_address_reaches_a_non_owner(run):
 
         # The owner sees her own: the address and the point it was geocoded to
         own_views, own_geo = await views_of(am, owner, tag)
-        [own] = [v for v in own_views[0].json()["data"]["assets"] if v["id"] == asset_id]
-        assert (own["address"], own["geo"]) == (address, {"lat": exact.latitude, "lng": exact.longitude})
+        own = [(v.get("address"), v["geo"]) for v in own_views[0].json()["data"]["assets"] if v["id"] == asset_id]
+        assert own == [(address, {"lat": exact.latitude, "lng": exact.longitude})]
         assert own_geo["geojson"][asset_id] == {"lat": exact.latitude, "lng": exact.longitude}

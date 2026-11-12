@@ -119,3 +119,13 @@ async def test_a_verdict_with_no_org_is_shown_to_no_org():
     for org in ("default", "", "None", "org-a"):
         assert monitor.recent_verdicts(limit=50, org_id=org) == [], org
     assert [v["org_id"] for v in monitor.recent_verdicts(limit=50)] == [None, None, None]
+
+
+async def test_a_blank_org_reads_nothing_even_a_record_stored_with_a_blank_org():
+    """review() never stores a blank org, so this pins the reader's own guard: a record written some other way with
+    org_id "" is still not served to a caller whose org is blank."""
+    monitor = OracleLoopMonitor(mode="observe")
+    await monitor.review(_turn("a-1", "org-a"))
+    monitor._verdicts.append({"agent_id": "stored-blank", "org_id": ""})
+    assert monitor.recent_verdicts(limit=50, org_id="") == []
+    assert [v["agent_id"] for v in monitor.recent_verdicts(limit=50, org_id="org-a")] == ["a-1"]
