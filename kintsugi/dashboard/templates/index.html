@@ -140,17 +140,25 @@
 
 <script>
   // Live event feed via SSE (newest on top via column-reverse).
+  // Event fields carry member-controlled text (message previews, user labels), so every row is
+  // built from DOM nodes and textContent, never parsed as HTML.
   const feed = document.getElementById("event-feed");
   const es = new EventSource("/api/v1/events/stream");
   let count = 0;
   es.onmessage = (msg) => {
     const e = JSON.parse(msg.data);
-    if (count === 0) feed.innerHTML = "";
+    if (count === 0) feed.replaceChildren();
     const row = document.createElement("div");
-    const t = new Date(e.timestamp).toLocaleTimeString();
-    const who = e.agent_id ? ` <span class="t">${e.agent_id}</span>` : "";
-    row.innerHTML = `<span class="t">${t}</span><span class="type">${e.type}</span>${who}` +
-      `<span>${JSON.stringify(e.data).slice(0, 140)}</span>`;
+    const cell = (cls, text) => {
+      const span = document.createElement("span");
+      if (cls) span.className = cls;
+      span.textContent = text;
+      row.appendChild(span);
+    };
+    cell("t", new Date(e.timestamp).toLocaleTimeString());
+    cell("type", String(e.type));
+    if (e.agent_id) cell("t", String(e.agent_id));
+    cell("", JSON.stringify(e.data).slice(0, 140));
     feed.prepend(row);
     if (++count > 200) feed.removeChild(feed.lastChild);
   };
