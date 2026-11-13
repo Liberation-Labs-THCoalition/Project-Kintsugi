@@ -109,7 +109,7 @@ async def test_an_org_admin_sees_only_its_own_orgs_agents_verdicts_sessions_and_
     r = await call("GET", "/api/v1/events/recent?limit=500", admin_b)
     events = r.json()["events"]
     assert {e["org_id"] for e in events} == {org_b}          # every event it reads is its org's, none org-less
-    assert {"agent.spawned", "message.received", "oracle.verdict"} <= {e["type"] for e in events}
+    assert {"agent.spawned", "message.received", "oracle.verdict", "session.created"} <= {e["type"] for e in events}
 
 
 async def test_the_events_feed_filters_before_the_limit(call):
@@ -136,8 +136,11 @@ async def test_only_the_operator_key_sees_every_org_and_the_events_of_none(call,
     for agent in (agent_a, agent_b):
         assert agent in seen["oracle"] and agent in seen["agents"] and agent in seen["events"]
     assert marker in seen["events"]
-    # The operator org's member key is not an operator, and other orgs' admins stay scoped
+    # The operator org's member key is not an operator (here, and as a principal anywhere else that asks), and other
+    # orgs' admins stay scoped
     assert (await call("GET", "/api/v1/events/recent", member_op)).status_code == 403
+    assert not Principal(org_id=org_op, key_id="k", role="member").is_operator
+    assert Principal(org_id=org_op, key_id="k", role="admin").is_operator
     seen_by_a = await console(call, mint("admin", org_a))
     assert agent_b not in seen_by_a["oracle"] and marker not in seen_by_a["events"]
 
