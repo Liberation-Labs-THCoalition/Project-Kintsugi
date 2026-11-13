@@ -7,7 +7,9 @@ its life.
 
 - The key decides the org. A body, query or path ``org_id`` is accepted only if it equals the key's org (for one
   release, for compatibility); a mismatch is 403. ``user_id`` is audit metadata and never grants anything.
-- Two roles: ``member`` and ``admin``. Admin-grade actions depend on ``require_admin``.
+- Two roles: ``member`` and ``admin``. Admin-grade actions depend on ``require_admin``. An admin key of the operator's
+  org (``KINTSUGI_OPERATOR_ORG``, unset by default) is the operator key: the dashboard and the events feed show it
+  every org; every other admin sees only their own org there.
 - Unknown, revoked and malformed keys all get the same 401 body.
 - ``KINTSUGI_AUTH_DISABLED=1`` is for local development only: every request not from loopback is refused.
 """
@@ -38,6 +40,18 @@ class Principal:
     @property
     def is_admin(self) -> bool:
         return self.role == "admin"
+
+    @property
+    def is_operator(self) -> bool:
+        """An admin key of the operator's org (settings.KINTSUGI_OPERATOR_ORG): the one key that reads every org in
+        the dashboard and the events feed. With no operator org set, no key is one."""
+        operator_org = settings.KINTSUGI_OPERATOR_ORG
+        return self.is_admin and bool(operator_org) and self.org_id == operator_org
+
+    @property
+    def console_scope(self) -> str | None:
+        """The org the admin console shows this key: its own, or None (every org) for the operator."""
+        return None if self.is_operator else self.org_id
 
 
 def is_loopback(host: str | None) -> bool:

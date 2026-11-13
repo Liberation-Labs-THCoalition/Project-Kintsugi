@@ -145,7 +145,7 @@ class OracleLoopMonitor:
     def recent_verdicts(self, limit: int = 50, *, org_id: str | None = None) -> list[dict[str, Any]]:
         """The latest verdicts. With ``org_id``, only that org's, filtered before the limit; a verdict recorded
         without an org belongs to no org and is never returned for one, and a blank ``org_id`` gets nothing.
-        Without ``org_id`` every org's: only the admin-only dashboard (an operator console) reads them that way."""
+        Without ``org_id`` every org's: only the operator key's dashboard (KINTSUGI_OPERATOR_ORG) reads them that way."""
         verdicts = list(self._verdicts)
         if org_id is not None:
             verdicts = [v for v in verdicts if org_id and v.get("org_id") == org_id]

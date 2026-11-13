@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from kintsugi.agents.manager import get_agent_manager
+from kintsugi.agents.manager import AGENT_ID_PATTERN, get_agent_manager
 from kintsugi.api.auth import Principal, require_admin, require_principal, resolve_org
 from kintsugi.agents.personality import get_personality_registry
 
@@ -17,7 +17,7 @@ router = APIRouter(prefix="/api/v1/agents", tags=["agents"])
 class SpawnRequest(BaseModel):
     personality: str = "default"
     org_id: str | None = None  # the key decides the org; a different value here is refused
-    agent_id: str | None = None
+    agent_id: str | None = Field(default=None, pattern=f"^{AGENT_ID_PATTERN}$")  # manager.check_agent_id
 
 
 class MessageRequest(BaseModel):

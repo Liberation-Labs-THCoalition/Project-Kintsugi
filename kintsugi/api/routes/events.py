@@ -8,23 +8,28 @@ import json
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 
-from kintsugi.agents.events import get_event_bus
-from kintsugi.api.auth import require_admin
+from kintsugi.agents.events import get_event_bus, visible_to
+from kintsugi.api.auth import Principal, require_admin
 
-# Events carry no org, so they can't be filtered to the caller's: admin-only until they do (step 3).
+# Admin-only (step 3), and per org: each event carries the org of its agent or session, and an admin key sees only its
+# own org's. Only the operator key (KINTSUGI_OPERATOR_ORG) sees every org's, and the events that belong to no org
+# (batch 8's verifier, O8: an admin of one org read another org's oracle.verdict events here).
 router = APIRouter(prefix="/api/v1/events", tags=["events"], dependencies=[Depends(require_admin)])
 
 
 @router.get("/recent")
-async def recent_events(limit: int = 100, type_prefix: str | None = None) -> dict:
+async def recent_events(limit: int = 100, type_prefix: str | None = None,
+                        principal: Principal = Depends(require_admin)) -> dict:
     bus = get_event_bus()
-    return {"events": [e.to_dict() for e in bus.recent(limit=limit, type_prefix=type_prefix)]}
+    events = bus.recent(limit=limit, type_prefix=type_prefix, org_id=principal.console_scope)
+    return {"events": [e.to_dict() for e in events]}
 
 
 @router.get("/stream")
-async def stream_events(request: Request) -> StreamingResponse:
-    """SSE stream: one `data:` frame per framework event, 15s heartbeats."""
+async def stream_events(request: Request, principal: Principal = Depends(require_admin)) -> StreamingResponse:
+    """SSE stream: one `data:` frame per framework event the key may see, 15s heartbeats."""
     bus = get_event_bus()
+    scope = principal.console_scope
 
     async def generate():
         subscription = bus.subscribe()
@@ -34,6 +39,8 @@ async def stream_events(request: Request) -> StreamingResponse:
                     return
                 try:
                     event = await asyncio.wait_for(subscription.__anext__(), timeout=15.0)
+                    if not visible_to(event, scope):
+                        continue
                     yield f"data: {json.dumps(event.to_dict())}\n\n"
                 except asyncio.TimeoutError:
                     yield ": heartbeat\n\n"

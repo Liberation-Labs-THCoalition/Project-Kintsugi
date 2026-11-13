@@ -7,8 +7,9 @@ carries, so a member's markup ran in an admin's dashboard. Rows are now DOM node
 
 The first test reads the page's own script as the real app serves it. The second runs that script under node, with a
 minimal DOM whose HTML sinks throw, and feeds it hostile events: one with a probe in every field, and the events a
-member key really produced through the API with a hostile agent id and message. The third pins that the server-side
-partials escape the same agent id (Jinja's autoescape), so the whole dashboard shows it as text.
+member key really produced through the API with a hostile message (a hostile agent id is refused when the agent is
+made, since round 3). The third pins that the server-side partials escape a hostile agent id (Jinja's autoescape), so
+the whole dashboard shows it as text.
 """
 
 from __future__ import annotations
@@ -59,10 +60,14 @@ async def feed_script(call) -> str:
 
 
 async def hostile_agent(call) -> tuple[str, str]:
-    """A member key spawns an agent whose id is the probe and sends it the probe as a message. Returns (id, org)."""
+    """A member key sends the probe as a message to an agent it spawned. Returns (id, org). The probe as the agent's id
+    is refused now (agent ids are checked when made: round 3, the dashboard action-URL finding), so the id is plain and
+    the probe rides in the message, whose preview the message.received event carries."""
     org = f"org-{uuid.uuid4().hex[:8]}"
     member = mint("member", org)
-    agent_id = f"{PROBE}{uuid.uuid4().hex[:6]}"
+    r = await call("POST", "/api/v1/agents", member, json={"personality": "default", "agent_id": f"{PROBE}x"})
+    assert r.status_code == 422, r.text
+    agent_id = f"probe-{uuid.uuid4().hex[:6]}"
     r = await call("POST", "/api/v1/agents", member, json={"personality": "default", "agent_id": agent_id})
     assert r.status_code == 201, r.text
     r = await call("POST", f"/api/v1/agents/{agent_id}/messages", member, json={"message": PROBE})
@@ -155,11 +160,23 @@ async def test_the_events_a_member_really_produces_render_as_text(call, tmp_path
 
 
 async def test_the_dashboard_partials_show_a_hostile_agent_id_as_text(call):
-    agent_id, org = await hostile_agent(call)
-    admin = mint("admin", org)
-    for page in ("/dashboard", "/dashboard/partials/agents", "/dashboard/partials/oracle"):
-        r = await call("GET", page, admin)
-        assert r.status_code == 200, page
-        assert PROBE not in r.text, page
-        assert "&lt;img src=x onerror=" in r.text, page
-    assert agent_id                                               # spawned through the API, so stopped after
+    """An id made before ids were checked: the API and the manager refuse the probe now, so the agent is put into the
+    manager's table directly, as one left from before would be."""
+    from kintsugi.agents.instance import AgentInstance
+    from kintsugi.agents.manager import get_agent_manager
+    from kintsugi.agents.personality import get_personality_registry
+
+    org = f"org-{uuid.uuid4().hex[:8]}"
+    agent_id = f"{PROBE}{uuid.uuid4().hex[:6]}"
+    manager = get_agent_manager()
+    manager._agents[agent_id] = AgentInstance(get_personality_registry().get("default"), org_id=org,
+                                              agent_id=agent_id)
+    try:
+        admin = mint("admin", org)
+        for page in ("/dashboard", "/dashboard/partials/agents"):
+            r = await call("GET", page, admin)
+            assert r.status_code == 200, page
+            assert PROBE not in r.text, page
+            assert "&lt;img src=x onerror=" in r.text, page
+    finally:
+        manager.remove(agent_id)

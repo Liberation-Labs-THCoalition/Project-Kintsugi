@@ -31,6 +31,8 @@ class FrameworkEvent:
     data: dict[str, Any] = field(default_factory=dict)
     agent_id: str | None = None
     session_id: str | None = None
+    # The org whose agent or session it is. An event with none belongs to no org: only an operator key sees it.
+    org_id: str | None = None
     seq: int = field(default_factory=lambda: next(_seq))
     timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
@@ -40,9 +42,18 @@ class FrameworkEvent:
             "type": self.type,
             "agent_id": self.agent_id,
             "session_id": self.session_id,
+            "org_id": self.org_id,
             "timestamp": self.timestamp.isoformat(),
             "data": self.data,
         }
+
+
+def visible_to(event: FrameworkEvent, org_id: str | None) -> bool:
+    """Whether a reader scoped to ``org_id`` may see the event. None is the operator's unscoped view: every event. A
+    blank org sees nothing, and an event recorded with no org is shown to no org's reader."""
+    if org_id is None:
+        return True
+    return bool(org_id) and event.org_id == org_id
 
 
 class EventBus:
@@ -64,9 +75,10 @@ class EventBus:
         *,
         agent_id: str | None = None,
         session_id: str | None = None,
+        org_id: str | None = None,
     ) -> FrameworkEvent:
         event = FrameworkEvent(
-            type=type, data=data or {}, agent_id=agent_id, session_id=session_id
+            type=type, data=data or {}, agent_id=agent_id, session_id=session_id, org_id=org_id
         )
         self._history.append(event)
         for queue in list(self._subscribers):
@@ -81,8 +93,12 @@ class EventBus:
                     pass
         return event
 
-    def recent(self, limit: int = 100, type_prefix: str | None = None) -> list[FrameworkEvent]:
+    def recent(self, limit: int = 100, type_prefix: str | None = None, *,
+               org_id: str | None = None) -> list[FrameworkEvent]:
+        """The latest events. With ``org_id``, only that org's, filtered before the limit (see visible_to)."""
         events = list(self._history)
+        if org_id is not None:
+            events = [e for e in events if visible_to(e, org_id)]
         if type_prefix:
             events = [e for e in events if e.type.startswith(type_prefix)]
         return events[-limit:]

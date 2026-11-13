@@ -81,6 +81,10 @@ class Settings(BaseSettings):
     # Auth off is allowed only for local development: with it set, every request not from loopback is refused.
     KINTSUGI_AUTH_DISABLED: bool = False
     KINTSUGI_AUTH_DISABLED_ORG: str = "default"
+    # The operator's org: an admin key of this org is an operator key, and the admin dashboard and the events feed
+    # show it every org's agents, sessions, verdicts and events. Every other admin sees only their own org's. Empty
+    # (the default): no key sees across orgs (CC's call on batch 8's O8 finding, 2026-11-12; for Vera's review).
+    KINTSUGI_OPERATOR_ORG: str = ""
     # FastAPI's /docs, /redoc and /openapi.json enumerate every route, so they are off unless asked for.
     PUBLIC_DOCS: bool = False
     # Oracle hook destinations, chosen by name through the API: name -> URL. The API can pick a name, never supply a

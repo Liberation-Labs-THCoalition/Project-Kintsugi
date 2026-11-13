@@ -102,7 +102,7 @@ class SessionManager:
         session = Session(agent_id=agent_id, org_id=org_id, user_id=user_id, claimed_user=claimed_user)
         self._sessions[session.id] = session
         self._events.publish(
-            "session.created", {"user_id": user_id}, agent_id=agent_id, session_id=session.id
+            "session.created", {"user_id": user_id}, agent_id=agent_id, session_id=session.id, org_id=org_id
         )
         return session
 
@@ -122,7 +122,7 @@ class SessionManager:
         session = self.get(session_id)
         session.closed = True
         self._events.publish(
-            "session.closed", {}, agent_id=session.agent_id, session_id=session.id
+            "session.closed", {}, agent_id=session.agent_id, session_id=session.id, org_id=session.org_id
         )
         return session
 

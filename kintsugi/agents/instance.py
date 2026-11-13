@@ -118,11 +118,15 @@ class AgentInstance:
             model_router=ModelRouter(),
         )
 
+    def _publish(self, type: str, data: dict[str, Any] | None = None, **where: Any) -> Any:
+        """Publish an event as this agent's org's: an org admin's dashboard and events feed show only their org's."""
+        return self._events.publish(type, data, org_id=self.org_id, **where)
+
     # -- lifecycle -----------------------------------------------------------
 
     def stop(self) -> None:
         self.state = AgentState.STOPPED
-        self._events.publish("agent.stopped", {"name": self.personality.name}, agent_id=self.id)
+        self._publish("agent.stopped", {"name": self.personality.name}, agent_id=self.id)
 
     # -- pipeline ------------------------------------------------------------
 
@@ -143,7 +147,7 @@ class AgentInstance:
         self.state = AgentState.PROCESSING
         self.last_active = datetime.now(timezone.utc)
         self.stats["messages"] += 1
-        self._events.publish(
+        self._publish(
             "message.received",
             {"preview": message[:120]},
             agent_id=self.id,
@@ -169,7 +173,7 @@ class AgentInstance:
         security_info = {"verdict": sec.verdict.value, "reason": sec.reason}
         if sec.verdict == Verdict.BLOCK:
             self.stats["security_blocks"] += 1
-            self._events.publish(
+            self._publish(
                 "security.blocked", security_info, agent_id=self.id, session_id=session_id
             )
             return TurnResult(
@@ -193,7 +197,7 @@ class AgentInstance:
             "confidence": round(decision.confidence, 3),
             "reasoning": decision.reasoning,
         }
-        self._events.publish("message.routed", routing_info, agent_id=self.id, session_id=session_id)
+        self._publish("message.routed", routing_info, agent_id=self.id, session_id=session_id)
 
         # 4. Execute the best permitted skill in that domain
         response_text, skill_used, consensus = await self._execute_skill(
@@ -215,7 +219,7 @@ class AgentInstance:
         )
         if review.blocked:
             self.stats["oracle_blocks"] += 1
-        self._events.publish(
+        self._publish(
             "oracle.verdict",
             {**review.verdict.to_dict(), "blocked": review.blocked},
             agent_id=self.id,
@@ -234,7 +238,7 @@ class AgentInstance:
             requires_consensus=consensus[0],
             consensus_action=consensus[1],
         )
-        self._events.publish(
+        self._publish(
             "message.completed",
             {"skill_used": skill_used, "blocked": review.blocked},
             agent_id=self.id,
@@ -306,7 +310,7 @@ class AgentInstance:
         try:
             response = await chip.handle(request, skill_context)
             self.stats["skills_executed"] += 1
-            self._events.publish(
+            self._publish(
                 "skill.executed",
                 {"skill": chip.name, "success": response.success,
                  "requires_consensus": response.requires_consensus, "consensus_action": response.consensus_action},
@@ -316,7 +320,7 @@ class AgentInstance:
             return response.content, chip.name, (bool(response.requires_consensus), response.consensus_action)
         except Exception as exc:
             ref = failure_reference(logger, f"skill {chip.name}")
-            self._events.publish(
+            self._publish(
                 "skill.failed",
                 {"skill": chip.name, "error_type": type(exc).__name__, "error_id": ref},
                 agent_id=self.id,
