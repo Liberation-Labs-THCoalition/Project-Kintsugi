@@ -382,12 +382,17 @@ class CommunityAssetMapperChip(BaseSkillChip):
                 data={"pending_action": "publish_asset_map"},
             )
 
+        # A map to publish is the public view: every asset by its area, the requester's own too. The approved run
+        # replays as the requester, and its result goes to the approving admin and onto the stored item, so the owner
+        # view here would hand a non-owner the address and its geocoded point. Asking to publish an area map is not
+        # consent to publishing a home address.
+        publishing = bool(request.entities.get("share_publicly", False)) or consent_given(context)
         map_data = await self.generate_map(
             center_address=request.entities.get("center_address"),
             radius_km=request.entities.get("radius_km", 10.0),
             categories=request.entities.get("categories"),
             output_format=request.entities.get("format", "summary"),
-            viewer=context.user_id,
+            viewer=None if publishing else context.user_id,
         )
 
         return SkillResponse(

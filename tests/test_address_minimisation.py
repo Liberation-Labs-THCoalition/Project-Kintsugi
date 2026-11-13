@@ -518,3 +518,57 @@ async def test_no_function_of_an_address_reaches_a_non_owner(run):
         own = [(v.get("address"), v["geo"]) for v in own_views[0].json()["data"]["assets"] if v["id"] == asset_id]
         assert own == [(address, {"lat": exact.latitude, "lng": exact.longitude})]
         assert own_geo["geojson"][asset_id] == {"lat": exact.latitude, "lng": exact.longitude}
+
+
+async def consensus_call(org: Org, who: str, method: str, path: str) -> httpx.Response:
+    """A consensus route as one of the org's keys (made on first use, like Org's own calls)."""
+    from kintsugi.main import app
+
+    if who not in org._keys:
+        org._keys[who] = mint("admin" if who == "admin" else "member", org.name, who)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test", headers=org._keys[who]) as c:
+        r = await (c.post(path, json={"rationale": "ok"}) if method == "post" else c.get(path))
+    assert r.status_code == 200, r.text
+    return r
+
+
+@pytest.mark.parametrize("output_format", ["list", "geojson"])
+async def test_a_published_asset_map_is_the_public_view_even_of_the_requesters_own_assets(run, output_format):
+    """Batch 8's verifier (HIGH): the approved run of asset_map share_publicly replays as the requester, so it built the
+    owner view, and the approving admin's reply and the stored item carried the requester's street address and the
+    point geocoded from it. Asking to publish an area map is not consent to publishing a home address: the published
+    map is the coarse view of every asset, the requester's own included, for the admin, another member and the owner."""
+    am = mapper(run)
+    address, name = street(), f"Tool shed {uuid.uuid4().hex[:6]}"
+    r = await am("sam", "asset_add", asset_type="equipment", name=name, description="tools",
+                 address=address, neighbourhood="Fruitvale", categories=["workshop"])
+    added = r.json()["data"]
+    exact = {"lat": added["geo_location"]["lat"], "lng": added["geo_location"]["lng"]}
+    assert exact != lp.area_point("Fruitvale")                   # else the point check below could not tell them apart
+
+    held = await am("sam", "asset_map", share_publicly=True, format=output_format)
+    assert held.json()["requires_consensus"] is True
+    item_id = held.json()["data"]["consent_id"]
+
+    approved = await consensus_call(am, "admin", "post", f"/api/v1/consensus/{item_id}/approve")
+    result = approved.json()["result"]
+    assert result["success"] is True, result
+    reads = [approved] + [await consensus_call(am, who, "get", f"/api/v1/consensus/{item_id}")
+                          for who in ("admin", "rita", "sam")]
+    for r in reads:
+        assert address not in r.text
+        assert address.split()[1] not in r.text                  # not even the sentinel street name
+    admin_get, rita_get, sam_get = (r.json() for r in reads[1:])
+    assert rita_get["result"] is None                            # another member sees no result at all
+    results = [approved.json()["result"], approved.json()["item"]["result"], admin_get["result"], sam_get["result"]]
+    for data in (res["data"] for res in results):                # the admin's reply and reads, and the owner's
+        if output_format == "list":
+            [view] = [v for v in data["assets"] if v["id"] == added["asset_id"]]
+            assert "address" not in view
+            assert (view.get("area"), view["geo"]) == ("Fruitvale", lp.area_point("Fruitvale"))
+        else:
+            [feature] = [f for f in data["geojson"]["features"] if f["properties"]["id"] == added["asset_id"]]
+            point = lp.area_point("Fruitvale")
+            assert feature["geometry"]["coordinates"] == [point["lng"], point["lat"]]
+            assert feature["geometry"]["coordinates"] != [exact["lng"], exact["lat"]]
