@@ -9,7 +9,8 @@ The first test reads the page's own script as the real app serves it. The second
 minimal DOM whose HTML sinks throw, and feeds it hostile events: one with a probe in every field, and the events a
 member key really produced through the API with a hostile message (a hostile agent id is refused when the agent is
 made, since round 3). The third pins that the server-side partials escape a hostile agent id (Jinja's autoescape), so
-the whole dashboard shows it as text.
+the whole dashboard shows it as text, the Oracle partial's verdict table included; the fourth renders that partial
+straight from its template.
 """
 
 from __future__ import annotations
@@ -19,10 +20,12 @@ import re
 import shutil
 import subprocess
 import uuid
+from urllib.parse import quote
 
 import httpx
 import pytest
 
+from kintsugi.dashboard.routes import templates
 from kintsugi.main import app
 from tests.conftest import mint
 
@@ -160,8 +163,11 @@ async def test_the_events_a_member_really_produces_render_as_text(call, tmp_path
 
 
 async def test_the_dashboard_partials_show_a_hostile_agent_id_as_text(call):
-    """An id made before ids were checked: the API and the manager refuse the probe now, so the agent is put into the
-    manager's table directly, as one left from before would be."""
+    """An id made before ids were checked: the API and the manager refuse the probe now, and spawn is the only way an
+    agent enters the manager, so the agent is put into the manager's table directly, as one left from before would be.
+    From there the id reaches the Oracle partial the way any verdict's does: a member key of its org messages it
+    through the API, and the agent's own turn records the verdict (round 3 had dropped the Oracle partial from this
+    test, since the planted agent had no verdict to show)."""
     from kintsugi.agents.instance import AgentInstance
     from kintsugi.agents.manager import get_agent_manager
     from kintsugi.agents.personality import get_personality_registry
@@ -172,11 +178,28 @@ async def test_the_dashboard_partials_show_a_hostile_agent_id_as_text(call):
     manager._agents[agent_id] = AgentInstance(get_personality_registry().get("default"), org_id=org,
                                               agent_id=agent_id)
     try:
+        r = await call("POST", f"/api/v1/agents/{quote(agent_id, safe='')}/messages", mint("member", org),
+                       json={"message": "hello"})
+        assert r.status_code == 200, r.text
+        assert r.json()["agent_id"] == agent_id
         admin = mint("admin", org)
-        for page in ("/dashboard", "/dashboard/partials/agents"):
+        for page in ("/dashboard", "/dashboard/partials/agents", "/dashboard/partials/oracle"):
             r = await call("GET", page, admin)
             assert r.status_code == 200, page
             assert PROBE not in r.text, page
             assert "&lt;img src=x onerror=" in r.text, page
     finally:
         manager.remove(agent_id)
+
+
+def test_the_oracle_partial_renders_a_verdicts_agent_id_as_text():
+    """A second layer under the route test above, which needs a planted agent: the partial rendered straight from the
+    template, with a verdict whose agent id is the probe. The id is the one field it shows that a member ever chose
+    (the status comes from the admin-chosen Oracle endpoint)."""
+    verdict = {"timestamp": "2026-11-14T05:00:00+00:00", "agent_id": PROBE, "status": "clean", "blocked": False,
+               "score": 0.0, "latency_ms": 1.0}
+    oracle = {"mode": "observe", "hooks": ["null"], "monitored": False,
+              "stats": {"reviewed": 1, "flagged": 0, "blocked": 0, "errors": 0}}
+    html = templates.get_template("partials/oracle.html").render(oracle=oracle, verdicts=[verdict])
+    assert PROBE not in html
+    assert "<td>&lt;img src=x onerror=&#34;window.pwned=1&#34;&gt;</td>" in html

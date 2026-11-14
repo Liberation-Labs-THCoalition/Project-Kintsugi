@@ -120,6 +120,25 @@ async def test_the_events_feed_filters_before_the_limit(call):
     assert [e["agent_id"] for e in r.json()["events"]] == [agent_b]
 
 
+async def test_a_closed_session_s_event_is_its_orgs(call):
+    """Round 3's verifier (V13): session.closed published with no org survived every test. An org-less event fails
+    closed (only the operator sees it), so the org's own admin would lose its session closes. Closing goes through the
+    real route; the session is not closed in busy_agent, since the sessions partial shows only open ones."""
+    org_a, org_b = new_org(), new_org()
+    member_b = mint("member", org_b)
+    _, session_b = await busy_agent(call, member_b)
+    r = await call("DELETE", f"/api/v1/sessions/{session_b}", member_b)
+    assert r.status_code == 200, r.text
+
+    async def closes_seen_by(admin: dict) -> list:
+        r = await call("GET", "/api/v1/events/recent?limit=500&type_prefix=session.closed", admin)
+        assert r.status_code == 200, r.text
+        return [e["org_id"] for e in r.json()["events"] if e["session_id"] == session_b]
+
+    assert await closes_seen_by(mint("admin", org_b)) == [org_b]
+    assert await closes_seen_by(mint("admin", org_a)) == []
+
+
 async def test_only_the_operator_key_sees_every_org_and_the_events_of_none(call, monkeypatch):
     org_a, org_b, org_op = new_org(), new_org(), new_org()
     agent_a, _ = await busy_agent(call, mint("member", org_a))
