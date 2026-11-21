@@ -70,7 +70,12 @@ class AgentManager:
             agent_id=agent_id,
             event_bus=self._events,
         )
-        if agent.id in self._agents:
+        existing = self._agents.get(agent.id)
+        if existing is not None:
+            if existing.org_id != org_id:
+                # Another org's id reads as unknown, the answer every route gives for it (fleet.own_agent), never as
+                # "already exists" (batch 9's LOW; Vera's review of 0dd8de6, 2026-11-21): the route answers 404.
+                raise KeyError(f"unknown agent {agent.id!r}")
             raise ValueError(f"agent id {agent.id!r} already exists")
         self._agents[agent.id] = agent
         self._events.publish(

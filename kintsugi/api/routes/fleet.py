@@ -27,11 +27,13 @@ class MessageRequest(BaseModel):
 
 
 def own_agent(agent_id: str, principal: Principal):
-    """The agent, if it belongs to the caller's org. Another org's agent reads as not found, so ids don't leak."""
+    """The agent, if it belongs to the caller's org. Another org's agent reads as not found, so ids don't leak: the
+    same 404 body as an id that exists nowhere (str() of a KeyError wraps its message in quotes, which told them
+    apart until 2026-11-21)."""
     try:
         agent = get_agent_manager().get(agent_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"unknown agent {agent_id!r}")
     if agent.org_id != principal.org_id:
         raise HTTPException(status_code=404, detail=f"unknown agent {agent_id!r}")
     return agent
@@ -53,7 +55,9 @@ async def spawn_agent(body: SpawnRequest, principal: Principal = Depends(require
             personality=body.personality, org_id=org_id, agent_id=body.agent_id
         )
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        # An unknown personality, or a chosen id that's another org's agent: that one reads as unknown, with the
+        # body own_agent gives, never as a 409 "already exists" (the manager raises KeyError for it).
+        raise HTTPException(status_code=404, detail=exc.args[0] if exc.args else str(exc))
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     return agent.describe()
