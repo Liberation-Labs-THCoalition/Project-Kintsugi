@@ -10,7 +10,8 @@ its life.
 - Two roles: ``member`` and ``admin``. Admin-grade actions depend on ``require_admin``. An admin key of the operator's
   org (``KINTSUGI_OPERATOR_ORG``, unset by default) is the operator key: the dashboard and the events feed show it
   every org; every other admin sees only their own org there.
-- Unknown, revoked and malformed keys all get the same 401 body.
+- Unknown, revoked and malformed keys all get the same 401 body, and so does a key whose record has no org, a
+  blank one, or a role other than the two.
 - ``KINTSUGI_AUTH_DISABLED=1`` is for local development only: every request not from loopback is refused.
 """
 
@@ -26,7 +27,7 @@ from pathlib import Path
 from fastapi import Depends, HTTPException, Request, status
 
 from kintsugi.config.settings import settings
-from kintsugi.security.api_keys import get_key_store
+from kintsugi.security.api_keys import ROLES, get_key_store
 
 UNAUTHORIZED = "invalid or missing API key"
 
@@ -81,6 +82,11 @@ def require_principal(request: Request) -> Principal:
         raise _unauthorized()
     rec = get_key_store().lookup(token.strip())
     if rec is None:
+        raise _unauthorized()
+    # A record the store would never mint (no org, a blank one, or a role it doesn't know) is no key: the same 401 as
+    # an unknown one. A key with no org would read as every org's (Vera's review of 0dd8de6, 2026-11-21). The store
+    # refuses such records too (KeyStore.lookup); this check does not rely on it.
+    if not isinstance(rec.org_id, str) or not rec.org_id.strip() or rec.role not in ROLES:
         raise _unauthorized()
     return Principal(org_id=rec.org_id, key_id=rec.id, role=rec.role)
 

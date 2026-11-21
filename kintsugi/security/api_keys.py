@@ -16,6 +16,7 @@ import fcntl
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import uuid
@@ -28,6 +29,8 @@ from typing import Iterator, Literal
 Role = Literal["member", "admin"]
 ROLES: tuple[str, ...] = ("member", "admin")
 PREFIX = "kin_"
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -42,6 +45,16 @@ class KeyRecord:
     revoked_at: str | None = None
     # Who holds the key, when one person holds several: consent counts people, not keys (Vera, 10-18 follow-ons).
     person: str = ""
+
+    def problem(self) -> str | None:
+        """Why this record can't be a key, or None. create() never writes such a record, but one can arrive by a hand
+        edit, a migration or another writer, and a key with no org would read as every org's (Vera's review of
+        0dd8de6, 2026-11-21)."""
+        if not isinstance(self.org_id, str) or not self.org_id.strip():
+            return "no org, or a blank one"
+        if self.role not in ROLES:
+            return f"a role other than {ROLES}"
+        return None
 
 
 def _hash(key: str) -> str:
@@ -76,6 +89,12 @@ class KeyStore:
         if self._cache and self._cache[0] == mtime:
             return self._cache[1]
         records = [KeyRecord(**r) for r in json.loads(self.path.read_text() or "[]")]
+        for rec in records:
+            # Kept in the file, so a write doesn't drop it unseen, but never a key: lookup refuses it. Logged once per
+            # change to the file (the cache), by id and label only.
+            reason = rec.problem()
+            if reason:
+                logger.error("API key record %r (%s) is refused as unknown: %s", rec.id, rec.label or "no label", reason)
         self._cache = (mtime, records)
         return records
 
@@ -93,8 +112,8 @@ class KeyStore:
         """Mint a key. Returns (record, plaintext); the plaintext is never stored and cannot be recovered."""
         if role not in ROLES:
             raise ValueError(f"role must be one of {ROLES}")
-        if not org_id:
-            raise ValueError("org_id is required")
+        if not str(org_id or "").strip():
+            raise ValueError("org_id is required")         # blank too: lookup would refuse the record (problem())
         plaintext = PREFIX + secrets.token_urlsafe(32)
         rec = KeyRecord(id=uuid.uuid4().hex[:12], org_id=str(org_id), role=role, label=label,
                         prefix=plaintext[len(PREFIX):len(PREFIX) + 6], key_hash=_hash(plaintext), created_at=_now(),
@@ -106,7 +125,8 @@ class KeyStore:
         return rec, plaintext
 
     def lookup(self, plaintext: str) -> KeyRecord | None:
-        """The live record for this key, or None (unknown, revoked or malformed alike). Every stored hash is compared,
+        """The live record for this key, or None (unknown, revoked, malformed, or a record with no org or an unknown
+        role, alike). Every stored hash is compared,
         in constant time per comparison, so the scan's length does not depend on where a match sits."""
         if not isinstance(plaintext, str) or not plaintext.startswith(PREFIX):
             return None
@@ -115,6 +135,8 @@ class KeyStore:
         for rec in self._read():
             if hmac.compare_digest(rec.key_hash, digest) and found is None:
                 found = rec
+        if found is not None and found.problem() is not None:
+            return None                                     # a record create() would never write: see _read
         return found if found is not None and found.revoked_at is None else None
 
     def revoke(self, key_id: str) -> bool:
