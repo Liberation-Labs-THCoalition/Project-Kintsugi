@@ -49,10 +49,13 @@ def _template_files() -> dict[str, str]:
 def _markup(text: str) -> str:
     """A template's markup: script bodies and HTML comments blanked (each script's opening tag kept, and every newline,
     so line numbers hold). Attributes are what htmx would evaluate; a comment is not."""
-    def blank(m: re.Match) -> str:
-        return re.sub(r"[^\n]", " ", m.group(0))
-    text = re.sub(r"<!--.*?-->", blank, text, flags=re.S)
-    return re.sub(r"(?<=>)(?:(?!</script>).)*?(?=</script>)", blank, text, flags=re.S)
+    def blank(s: str) -> str:
+        return re.sub(r"[^\n]", " ", s)
+    text = re.sub(r"<!--.*?-->", lambda m: blank(m.group(0)), text, flags=re.S)
+    # Each script's body only, from its own opening tag: round 5's mutant 4k found that a lookbehind on any '>' blanked
+    # everything from the doctype to the first </script>, so an hx-on put back on the chat form went unseen.
+    return re.sub(r"(<script\b[^>]*>)(.*?)(</script>)", lambda m: m.group(1) + blank(m.group(2)) + m.group(3), text,
+                  flags=re.S | re.I)
 
 
 @pytest.fixture
@@ -128,6 +131,13 @@ def test_the_evaluation_lint_reads_attributes_and_skips_comments_and_script_bodi
     quiet = '<!-- an hx-on attribute --><script nonce="n">el.addEventListener("x", f); // hx-on onerror=\n</script>'
     assert not any(p.search(_markup(quiet)) for p in EVALUATED)
     assert _markup(quiet).count("\n") == quiet.count("\n")
+    # Markup before and between scripts is still read: the page's own shape, an attribute ahead of its scripts
+    page = ('<!DOCTYPE html>\n<html><head><script src="/static/htmx.min.js" nonce="n"></script></head><body>\n'
+            '<form id="chat-form"\n      hx-on::after-request="this.reset()">\n</form>\n'
+            '<script nonce="n">document.body;</script><div onclick="x()"></div><script nonce="n">y</script>')
+    marked = _markup(page)
+    assert 'hx-on::after-request="this.reset()"' in marked and 'onclick="x()"' in marked
+    assert "document.body" not in marked and marked.count("\n") == page.count("\n")
 
 
 CHAT_HARNESS = """
@@ -170,15 +180,16 @@ def _policy(r: httpx.Response) -> dict[str, list[str]]:
 
 
 def _nonce(policy: dict[str, list[str]]) -> str:
-    [source] = policy["script-src"]                 # one source: the nonce, and no 'unsafe-inline', 'self' or host
-    m = re.fullmatch(r"'nonce-([A-Za-z0-9_-]{22,})'", source)
-    assert m, source
+    sources = policy.get("script-src", [])
+    assert len(sources) == 1, sources               # one source: the nonce, and no 'unsafe-inline', 'self' or host
+    m = re.fullmatch(r"'nonce-([A-Za-z0-9_-]{22,})'", sources[0])
+    assert m, sources
     return m.group(1)
 
 
 def _assert_strict(policy: dict[str, list[str]]) -> None:
-    assert policy["default-src"] == ["'none'"]
-    assert policy["frame-ancestors"] == ["'none'"] and policy["base-uri"] == ["'none'"]
+    assert policy.get("default-src") == ["'none'"]
+    assert policy.get("frame-ancestors") == ["'none'"] and policy.get("base-uri") == ["'none'"]
     assert "object-src" not in policy or policy["object-src"] == ["'none'"]
     for name, sources in policy.items():
         assert not {"'unsafe-eval'", "*", "data:", "'strict-dynamic'"} & set(sources), name

@@ -257,6 +257,7 @@ def main() -> None:
         (work / "results.json").write_text(json.dumps(results, indent=1))
     killed = sum(r["result"] == "killed" for r in results["mutants"])
     print(f"\n{killed}/{len(results['mutants'])} killed by assertion")
+    sys.exit(0 if killed == len(results["mutants"]) else 1)        # any survivor, bad anchor or non-assertion fails
 
 
 if __name__ == "__main__":
