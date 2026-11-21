@@ -32,7 +32,6 @@ templates = Jinja2Templates(directory=str(_here / "templates"))
 templates.env.filters["path_segment"] = lambda value: quote(str(value), safe="")
 
 
-
 def content_security_policy(nonce: str) -> str:
     """The dashboard's policy: only scripts carrying this response's nonce run, and nothing else loads from anywhere
     but this server. Defence in depth under Jinja's autoescape (O12; Vera's review of 0dd8de6, 2026-11-21): markup that
