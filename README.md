@@ -153,7 +153,11 @@ kintsugi serve
 # Minimal deployment (SQLite, no external deps)
 docker compose -f docker-compose.seed.yml up
 
-# Full stack (PostgreSQL + pgvector + Redis)
+# Full stack (PostgreSQL + pgvector + Redis). Both listen on loopback only, and
+# compose won't start until their passwords are set (URL-safe characters; .env
+# is git-ignored; see the top of docker-compose.yml)
+echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" >> .env
+echo "REDIS_PASSWORD=$(openssl rand -hex 24)" >> .env
 docker compose up
 ```
 
