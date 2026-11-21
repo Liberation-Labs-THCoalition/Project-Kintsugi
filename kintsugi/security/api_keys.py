@@ -94,7 +94,8 @@ class KeyStore:
             # change to the file (the cache), by id and label only.
             reason = rec.problem()
             if reason:
-                logger.error("API key record %r (%s) is refused as unknown: %s", rec.id, rec.label or "no label", reason)
+                logger.error("API key record %r (%s) is refused as unknown: %s", rec.id, rec.label or "no label",
+                             reason)
         self._cache = (mtime, records)
         return records
 

@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 
 from kintsugi.agents.events import get_event_bus, visible_to
 from kintsugi.api.auth import Principal, require_admin
+from kintsugi.org_scope import reader_scope
 
 # Admin-only (step 3), and per org: each event carries the org of its agent or session, and an admin key sees only its
 # own org's. Only the operator key (KINTSUGI_OPERATOR_ORG) sees every org's, and the events that belong to no org
@@ -29,7 +30,7 @@ async def recent_events(limit: int = 100, type_prefix: str | None = None,
 async def stream_events(request: Request, principal: Principal = Depends(require_admin)) -> StreamingResponse:
     """SSE stream: one `data:` frame per framework event the key may see, 15s heartbeats."""
     bus = get_event_bus()
-    scope = principal.console_scope
+    scope = reader_scope(principal.console_scope)      # a bad scope fails here, before the stream opens
 
     async def generate():
         subscription = bus.subscribe()

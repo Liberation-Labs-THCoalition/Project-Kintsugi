@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator
 
+from kintsugi.org_scope import Scope, in_scope, reader_scope
+
 logger = logging.getLogger(__name__)
 
 _seq = itertools.count(1)
@@ -48,12 +50,11 @@ class FrameworkEvent:
         }
 
 
-def visible_to(event: FrameworkEvent, org_id: str | None) -> bool:
-    """Whether a reader scoped to ``org_id`` may see the event. None is the operator's unscoped view: every event. A
-    blank org sees nothing, and an event recorded with no org is shown to no org's reader."""
-    if org_id is None:
-        return True
-    return bool(org_id) and event.org_id == org_id
+def visible_to(event: FrameworkEvent, org_id: Scope) -> bool:
+    """Whether a reader scoped to ``org_id`` may see the event. ALL_ORGS is the operator's unscoped view: every event.
+    A blank org sees nothing, an event recorded with no org is shown to no org's reader, and None raises TypeError
+    (kintsugi.org_scope)."""
+    return in_scope(event.org_id, org_id)
 
 
 class EventBus:
@@ -93,12 +94,11 @@ class EventBus:
                     pass
         return event
 
-    def recent(self, limit: int = 100, type_prefix: str | None = None, *,
-               org_id: str | None = None) -> list[FrameworkEvent]:
-        """The latest events. With ``org_id``, only that org's, filtered before the limit (see visible_to)."""
-        events = list(self._history)
-        if org_id is not None:
-            events = [e for e in events if visible_to(e, org_id)]
+    def recent(self, limit: int = 100, type_prefix: str | None = None, *, org_id: Scope) -> list[FrameworkEvent]:
+        """The latest events the reader's org may see (see visible_to), filtered before the limit. ``org_id`` has no
+        default: a call that forgets it raises, and so does None; ALL_ORGS is the operator's unscoped read."""
+        org_id = reader_scope(org_id)        # checked before the history is read, so an empty one refuses None too
+        events = [e for e in self._history if visible_to(e, org_id)]
         if type_prefix:
             events = [e for e in events if e.type.startswith(type_prefix)]
         return events[-limit:]

@@ -27,6 +27,7 @@ from pathlib import Path
 from fastapi import Depends, HTTPException, Request, status
 
 from kintsugi.config.settings import settings
+from kintsugi.org_scope import ALL_ORGS, Scope
 from kintsugi.security.api_keys import ROLES, get_key_store
 
 UNAUTHORIZED = "invalid or missing API key"
@@ -50,9 +51,10 @@ class Principal:
         return self.is_admin and bool(operator_org) and self.org_id == operator_org
 
     @property
-    def console_scope(self) -> str | None:
-        """The org the admin console shows this key: its own, or None (every org) for the operator."""
-        return None if self.is_operator else self.org_id
+    def console_scope(self) -> Scope:
+        """The org the admin console shows this key: its own, or ALL_ORGS (every org, and the records of none) for
+        the operator. The only place ALL_ORGS is made (kintsugi.org_scope)."""
+        return ALL_ORGS if self.is_operator else self.org_id
 
 
 def is_loopback(host: str | None) -> bool:

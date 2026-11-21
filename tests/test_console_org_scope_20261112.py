@@ -28,6 +28,7 @@ from kintsugi.api.routes.events import stream_events
 from kintsugi.config.settings import settings
 from kintsugi.dashboard.routes import templates
 from kintsugi.main import app
+from kintsugi.org_scope import ALL_ORGS
 from tests.conftest import mint
 
 
@@ -166,10 +167,10 @@ async def test_only_the_operator_key_sees_every_org_and_the_events_of_none(call,
 
 def test_a_blank_scope_sees_nothing_and_an_orgless_event_belongs_to_no_org():
     orgless, of_a = FrameworkEvent(type="x"), FrameworkEvent(type="x", org_id="org-a")
-    assert visible_to(orgless, None) and visible_to(of_a, None)            # the operator's unscoped view
+    assert visible_to(orgless, ALL_ORGS) and visible_to(of_a, ALL_ORGS)    # the operator's unscoped view
     assert not visible_to(orgless, "org-a") and visible_to(of_a, "org-a") and not visible_to(of_a, "org-b")
     assert not visible_to(FrameworkEvent(type="x", org_id=""), "") and not visible_to(orgless, "")
-    assert Principal(org_id="", key_id="k", role="admin").console_scope == ""   # blank: not the operator's None
+    assert Principal(org_id="", key_id="k", role="admin").console_scope == ""   # blank: not the operator's ALL_ORGS
 
 
 async def test_the_live_stream_sends_an_admin_only_its_own_orgs_events():

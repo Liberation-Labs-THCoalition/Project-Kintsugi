@@ -16,6 +16,7 @@ from kintsugi.agents.personality import (
 from kintsugi.agents.sessions import SessionManager
 from kintsugi.oracle.hooks import AgentTurn, CallableOracleHook, OracleVerdict
 from kintsugi.oracle.monitor import BLOCKED_RESPONSE, OracleLoopMonitor
+from kintsugi.org_scope import ALL_ORGS
 
 
 # ---------------------------------------------------------------------------
@@ -80,10 +81,10 @@ async def test_event_bus_publish_and_history():
     bus = EventBus(history_size=5)
     for i in range(8):
         bus.publish("test.event", {"i": i})
-    recent = bus.recent()
+    recent = bus.recent(org_id=ALL_ORGS)
     assert len(recent) == 5  # bounded
     assert recent[-1].data["i"] == 7
-    assert bus.recent(type_prefix="nope") == []
+    assert bus.recent(type_prefix="nope", org_id=ALL_ORGS) == []
 
 
 # ---------------------------------------------------------------------------

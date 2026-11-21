@@ -16,6 +16,7 @@ import pytest
 from kintsugi.main import app
 from kintsugi.oracle.hooks import AgentTurn
 from kintsugi.oracle.monitor import OracleLoopMonitor
+from kintsugi.org_scope import ALL_ORGS
 from tests.conftest import mint
 
 
@@ -108,7 +109,7 @@ async def test_the_monitor_filters_by_org_before_the_limit():
     assert [v["agent_id"] for v in monitor.recent_verdicts(limit=2, org_id="org-b")] == ["b-3", "b-4"]
     assert monitor.recent_verdicts(limit=50, org_id="org-c") == []
     # Each record carries its turn's org
-    assert {v["org_id"] for v in monitor.recent_verdicts(limit=50)} == {"org-a", "org-b"}
+    assert {v["org_id"] for v in monitor.recent_verdicts(limit=50, org_id=ALL_ORGS)} == {"org-a", "org-b"}
 
 
 async def test_a_verdict_with_no_org_is_shown_to_no_org():
@@ -118,7 +119,7 @@ async def test_a_verdict_with_no_org_is_shown_to_no_org():
     await monitor.review(_turn("blank-org", ""))
     for org in ("default", "", "None", "org-a"):
         assert monitor.recent_verdicts(limit=50, org_id=org) == [], org
-    assert [v["org_id"] for v in monitor.recent_verdicts(limit=50)] == [None, None, None]
+    assert [v["org_id"] for v in monitor.recent_verdicts(limit=50, org_id=ALL_ORGS)] == [None, None, None]
 
 
 async def test_a_blank_org_reads_nothing_even_a_record_stored_with_a_blank_org():

@@ -15,6 +15,7 @@ from kintsugi.api.auth import Principal, audit, require_admin
 from kintsugi.agents.personality import get_personality_registry
 from kintsugi.agents.sessions import get_session_manager
 from kintsugi.oracle.monitor import get_oracle_monitor
+from kintsugi.org_scope import in_scope
 from kintsugi.skills.registry import get_registry
 
 logger = logging.getLogger(__name__)
@@ -37,9 +38,10 @@ router = APIRouter(prefix="/dashboard", tags=["dashboard"], include_in_schema=Fa
 _chat_sessions: dict[tuple, str] = {}   # (org, key, personality) -> session id
 
 
-def _in_scope(org_id: str | None, scope: str | None) -> bool:
-    """Whether a record of ``org_id`` is shown to a console scoped to ``scope`` (None: the operator, every org)."""
-    return scope is None or (bool(scope) and org_id == scope)
+def _in_scope(org_id: str | None, scope) -> bool:
+    """Whether a record of ``org_id`` is shown to a console scoped to ``scope`` (ALL_ORGS: the operator, every org;
+    None raises, kintsugi.org_scope)."""
+    return in_scope(org_id, scope)
 
 
 def _context(request: Request, principal: Principal) -> dict:
