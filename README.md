@@ -177,7 +177,8 @@ curl -X POST localhost:8000/api/v1/sessions/<id>/messages -H "$AUTH" \
      -H 'content-type: application/json' \
      -d '{"message": "find grants for our food justice program"}'
 
-# Watch everything live (admin key)
+# Watch your org's events live (an admin key sees its own org's; the operator
+# key sees every org's: see Keys below)
 curl -N -H "$AUTH" localhost:8000/api/v1/events/stream
 
 # Attach a running Oracle harness (every agent response gets reviewed).
@@ -191,7 +192,14 @@ curl -X PUT localhost:8000/api/v1/oracle/endpoint -H "$AUTH" \
 Keys: `kintsugi keys list` shows ids and prefixes (never the key); `kintsugi keys
 revoke <id>` stops a key at once. Admin keys can change Oracle settings, load
 plugins, reload personalities, initialise orgs and read the event stream; member
-keys work within their own org. The dashboard is admin-only; a browser cannot
+keys work within their own org. The dashboard and the event stream show an
+admin key its own org only. The *operator* is any admin key of the org named in
+`KINTSUGI_OPERATOR_ORG` (unset by default: no operator), and only it sees every
+org there, and the events and Oracle verdicts that belong to no org. That makes
+every admin key of that org, including ones minted later, the operator; the
+next step is a per-key operator flag, so cross-org power attaches to one key you
+can see in `kintsugi keys list`, audit and revoke (Vera's review, 2026-11-21).
+The dashboard is admin-only; a browser cannot
 add a Bearer header to page loads, so with auth on it needs a proxy that adds
 one (or `KINTSUGI_AUTH_DISABLED=1` on loopback, for local use).
 
