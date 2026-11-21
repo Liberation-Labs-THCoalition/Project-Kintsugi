@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import logging
+import secrets
 from pathlib import Path
+from typing import Callable
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse
+from fastapi.routing import APIRoute
 from fastapi.templating import Jinja2Templates
+from starlette.responses import Response
 
 from kintsugi.agents.manager import get_agent_manager
 from kintsugi.api.auth import Principal, audit, require_admin
@@ -27,11 +31,48 @@ templates = Jinja2Templates(directory=str(_here / "templates"))
 # checked when they are made (manager.check_agent_id); this is the second layer.
 templates.env.filters["path_segment"] = lambda value: quote(str(value), safe="")
 
+
+
+def content_security_policy(nonce: str) -> str:
+    """The dashboard's policy: only scripts carrying this response's nonce run, and nothing else loads from anywhere
+    but this server. Defence in depth under Jinja's autoescape (O12; Vera's review of 0dd8de6, 2026-11-21): markup that
+    ever escaped a template still couldn't run script. Styles may be inline (the page's own <style>, style attributes
+    and htmx's indicator style); a style can't run script."""
+    return "; ".join([
+        "default-src 'none'",
+        f"script-src 'nonce-{nonce}'",
+        "style-src 'self' 'unsafe-inline'",
+        "connect-src 'self'",
+        "img-src 'self'",
+        "form-action 'self'",
+        "base-uri 'none'",
+        "frame-ancestors 'none'",
+    ])
+
+
+class DashboardRoute(APIRoute):
+    """Every dashboard route: a fresh script nonce per response, for the templates (``csp_nonce``), and the policy
+    that names it on the response. A route class rather than a call in each handler, so a new route can't miss it."""
+
+    def get_route_handler(self) -> Callable:
+        handler = super().get_route_handler()
+
+        async def with_policy(request: Request) -> Response:
+            nonce = secrets.token_urlsafe(18)
+            request.state.csp_nonce = nonce
+            response = await handler(request)
+            response.headers["Content-Security-Policy"] = content_security_policy(nonce)
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            return response
+
+        return with_policy
+
+
 # The admin console: its actions change state, so the whole dashboard is admin-only (step 3). Its partials show the key's
 # own org's agents, sessions and Oracle verdicts, and its actions reach only that org's agents; only the operator key
 # (KINTSUGI_OPERATOR_ORG) sees and stops every org's (batch 8's verifier, O8: an admin of one org read another's
 # verdicts here). The Oracle mode is one setting for the whole server, as on PUT /api/v1/oracle/mode.
-router = APIRouter(prefix="/dashboard", tags=["dashboard"], include_in_schema=False,
+router = APIRouter(prefix="/dashboard", tags=["dashboard"], include_in_schema=False, route_class=DashboardRoute,
                    dependencies=[Depends(require_admin)])
 
 # The dashboard's own chat sessions, one per personality, created lazily.
@@ -51,6 +92,7 @@ def _context(request: Request, principal: Principal) -> dict:
     scope = principal.console_scope
     return {
         "request": request,
+        "csp_nonce": getattr(request.state, "csp_nonce", ""),
         "agents": [a.describe() for a in manager.list() if _in_scope(a.org_id, scope)],
         "sessions": [s.to_dict() for s in sessions.list() if _in_scope(s.org_id, scope)],
         "oracle": oracle.status(),

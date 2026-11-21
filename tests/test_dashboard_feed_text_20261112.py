@@ -57,7 +57,7 @@ async def feed_script(call) -> str:
     """The inline script of the dashboard page as the real app serves it."""
     r = await call("GET", "/dashboard", mint("admin", f"org-{uuid.uuid4().hex[:8]}"))
     assert r.status_code == 200
-    scripts = re.findall(r"<script>(.*?)</script>", r.text, re.S)
+    scripts = re.findall(r"<script(?:\s[^>]*)?>(.*?)</script>", r.text, re.S)    # nonce'd since 2026-11-21
     [script] = [s for s in scripts if "EventSource" in s]
     return script
 
