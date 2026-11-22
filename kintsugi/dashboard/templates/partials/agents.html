@@ -20,7 +20,7 @@
     <td>{{ a.stats.skills_executed }}</td>
     <td>{{ a.stats.security_blocks + a.stats.oracle_blocks }}</td>
     <td>
-      <button class="danger" hx-post="/dashboard/actions/stop/{{ a.id }}"
+      <button class="danger" hx-post="/dashboard/actions/stop/{{ a.id | path_segment }}"
               hx-target="#agents-panel" hx-swap="innerHTML">stop</button>
     </td>
   </tr>

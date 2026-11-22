@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from kintsugi.agents.events import EventBus, get_event_bus
@@ -14,6 +15,20 @@ from kintsugi.agents.personality import (
 )
 
 logger = logging.getLogger(__name__)
+
+# A chosen agent id becomes one path segment of a dashboard action URL (/dashboard/actions/stop/{id}), so it is letters,
+# digits, '.', '_' and '-', starting with a letter or digit: no '/', backslash, '%', '?' or '#', and never a dot segment
+# ('.' or '..'), which a browser resolves before sending, so a member's id 'x/../../oracle-mode' pointed an admin's stop
+# click at another action (batch 8's verifier).
+AGENT_ID_PATTERN = r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
+_AGENT_ID = re.compile(AGENT_ID_PATTERN)
+
+
+def check_agent_id(agent_id: str) -> str:
+    """The id, if it may be an agent's; ValueError otherwise."""
+    if not isinstance(agent_id, str) or not _AGENT_ID.fullmatch(agent_id):
+        raise ValueError("an agent id is 1 to 128 letters, digits, '.', '_' or '-', starting with a letter or digit")
+    return agent_id
 
 
 class AgentManager:
@@ -44,6 +59,8 @@ class AgentManager:
         if len(active) >= self.max_agents:
             raise RuntimeError(f"agent limit reached ({self.max_agents})")
 
+        if agent_id is not None:
+            check_agent_id(agent_id)
         if isinstance(personality, str):
             personality = self._personalities.get(personality)
 
@@ -53,13 +70,19 @@ class AgentManager:
             agent_id=agent_id,
             event_bus=self._events,
         )
-        if agent.id in self._agents:
+        existing = self._agents.get(agent.id)
+        if existing is not None:
+            if existing.org_id != org_id:
+                # Another org's id reads as unknown, the answer every route gives for it (fleet.own_agent), never as
+                # "already exists" (batch 9's LOW; Vera's review of 0dd8de6, 2026-11-21): the route answers 404.
+                raise KeyError(f"unknown agent {agent.id!r}")
             raise ValueError(f"agent id {agent.id!r} already exists")
         self._agents[agent.id] = agent
         self._events.publish(
             "agent.spawned",
             {"personality": personality.name, "org_id": org_id},
             agent_id=agent.id,
+            org_id=org_id,
         )
         logger.info("spawned agent %s (%s)", agent.id, personality.name)
         return agent

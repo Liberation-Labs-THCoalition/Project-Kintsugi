@@ -1,5 +1,10 @@
 """Oracle Loop endpoints: status, verdict history, and mode control.
 
+Verdicts are per org: each records the org of the agent that produced the turn, and the history shows only the key's
+org's (a verdict with no org is shown to no org's key; only the operator key's dashboard, KINTSUGI_OPERATOR_KEYS, shows
+every org's). Before this, a member key of any org read every org's agent ids,
+session ids and skills here (Vera's L5 on the October org-scoping branch, carried to main 2026-11-12).
+
 Changing the mode or the hook endpoint is admin-only and audited (step 3). The endpoint is chosen by *name* from the
 server-side allowlist ``settings.ORACLE_HOOK_ENDPOINTS``: the API can select a destination but never introduce a URL,
 because every subsequent agent turn is posted to it (Vera's endpoint-hijack finding, 2026-09-29). Turning review off is
@@ -13,7 +18,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from kintsugi.api.auth import Principal, audit, require_admin
+from kintsugi.api.auth import Principal, audit, require_admin, require_principal
 from kintsugi.config.settings import settings
 from kintsugi.oracle.hooks import HTTPOracleHook
 from kintsugi.oracle.monitor import get_oracle_monitor
@@ -35,8 +40,8 @@ async def oracle_status() -> dict:
 
 
 @router.get("/verdicts")
-async def oracle_verdicts(limit: int = 50) -> dict:
-    return {"verdicts": get_oracle_monitor().recent_verdicts(limit=limit)}
+async def oracle_verdicts(limit: int = 50, principal: Principal = Depends(require_principal)) -> dict:
+    return {"verdicts": get_oracle_monitor().recent_verdicts(limit=limit, org_id=principal.org_id)}
 
 
 @router.get("/endpoints")

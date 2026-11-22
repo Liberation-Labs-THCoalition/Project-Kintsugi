@@ -153,7 +153,11 @@ kintsugi serve
 # Minimal deployment (SQLite, no external deps)
 docker compose -f docker-compose.seed.yml up
 
-# Full stack (PostgreSQL + pgvector + Redis)
+# Full stack (PostgreSQL + pgvector + Redis). Both listen on loopback only, and
+# compose won't start until their passwords are set (URL-safe characters; .env
+# is git-ignored; see the top of docker-compose.yml)
+echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" >> .env
+echo "REDIS_PASSWORD=$(openssl rand -hex 24)" >> .env
 docker compose up
 ```
 
@@ -173,7 +177,8 @@ curl -X POST localhost:8000/api/v1/sessions/<id>/messages -H "$AUTH" \
      -H 'content-type: application/json' \
      -d '{"message": "find grants for our food justice program"}'
 
-# Watch everything live (admin key)
+# Watch your org's events live (an admin key sees its own org's; the operator
+# key sees every org's: see Keys below)
 curl -N -H "$AUTH" localhost:8000/api/v1/events/stream
 
 # Attach a running Oracle harness (every agent response gets reviewed).
@@ -187,7 +192,29 @@ curl -X PUT localhost:8000/api/v1/oracle/endpoint -H "$AUTH" \
 Keys: `kintsugi keys list` shows ids and prefixes (never the key); `kintsugi keys
 revoke <id>` stops a key at once. Admin keys can change Oracle settings, load
 plugins, reload personalities, initialise orgs and read the event stream; member
-keys work within their own org. The dashboard is admin-only; a browser cannot
+keys work within their own org. The dashboard and the event stream show an
+admin key its own org only. An *operator* key is an admin key named by id in
+`KINTSUGI_OPERATOR_KEYS` (comma-separated ids from `kintsugi keys list`; unset
+by default: no operator), and only it sees every org there, and the events and
+Oracle verdicts that belong to no org. It stays an admin key. Other admin keys
+of its org are not operators, nor is any key minted later, so cross-org power
+attaches to keys you can see, audit and revoke (Vera's review, 2026-11-21):
+revoking an operator key refuses its next request at once, but an event stream
+it already has open keeps running until it disconnects (closing open streams on
+revoke is the next branch's work). A revoke from the command line reaches a
+running server when it next reads the key file. A listed id that is no key, a member
+key, revoked, malformed or on more than one record grants nothing; the server
+logs it at startup, and logs each operator key too. The older
+`KINTSUGI_OPERATOR_ORG`, which made every admin key of one org the operator, is
+retired: with it set, even empty, Kintsugi refuses to start and says what to set
+instead.
+
+```bash
+kintsugi keys create --org ops --role admin --label operator   # prints its id
+echo "KINTSUGI_OPERATOR_KEYS=<that id>" >> .env
+```
+
+The dashboard is admin-only; a browser cannot
 add a Bearer header to page loads, so with auth on it needs a proxy that adds
 one (or `KINTSUGI_AUTH_DISABLED=1` on loopback, for local use).
 

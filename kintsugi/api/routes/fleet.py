@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from kintsugi.agents.manager import get_agent_manager
+from kintsugi.agents.manager import AGENT_ID_PATTERN, get_agent_manager
 from kintsugi.api.auth import Principal, require_admin, require_principal, resolve_org
 from kintsugi.agents.personality import get_personality_registry
 
@@ -17,7 +17,7 @@ router = APIRouter(prefix="/api/v1/agents", tags=["agents"])
 class SpawnRequest(BaseModel):
     personality: str = "default"
     org_id: str | None = None  # the key decides the org; a different value here is refused
-    agent_id: str | None = None
+    agent_id: str | None = Field(default=None, pattern=f"^{AGENT_ID_PATTERN}$")  # manager.check_agent_id
 
 
 class MessageRequest(BaseModel):
@@ -27,11 +27,13 @@ class MessageRequest(BaseModel):
 
 
 def own_agent(agent_id: str, principal: Principal):
-    """The agent, if it belongs to the caller's org. Another org's agent reads as not found, so ids don't leak."""
+    """The agent, if it belongs to the caller's org. Another org's agent reads as not found, so ids don't leak: the
+    same 404 body as an id that exists nowhere (str() of a KeyError wraps its message in quotes, which told them
+    apart until 2026-11-21)."""
     try:
         agent = get_agent_manager().get(agent_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"unknown agent {agent_id!r}")
     if agent.org_id != principal.org_id:
         raise HTTPException(status_code=404, detail=f"unknown agent {agent_id!r}")
     return agent
@@ -53,7 +55,9 @@ async def spawn_agent(body: SpawnRequest, principal: Principal = Depends(require
             personality=body.personality, org_id=org_id, agent_id=body.agent_id
         )
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        # An unknown personality, or a chosen id that's another org's agent: that one reads as unknown, with the
+        # body own_agent gives, never as a 409 "already exists" (the manager raises KeyError for it).
+        raise HTTPException(status_code=404, detail=exc.args[0] if exc.args else str(exc))
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     return agent.describe()

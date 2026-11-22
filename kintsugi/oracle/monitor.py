@@ -20,6 +20,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any
 
+from kintsugi.org_scope import Scope, in_scope, reader_scope
 from kintsugi.oracle.hooks import (
     AgentTurn,
     HTTPOracleHook,
@@ -128,6 +129,9 @@ class OracleLoopMonitor:
             "mode": effective_mode,
             "blocked": blocked,
             **worst.to_dict(),
+            # The org whose agent produced the turn (AgentInstance puts it in the turn's metadata). Verdicts are shown
+            # per org, and a turn with no org yields a verdict no org sees. Last, so no hook's dict can replace it.
+            "org_id": turn.metadata.get("org_id") or None,
         }
         self._verdicts.append(record)
 
@@ -139,8 +143,14 @@ class OracleLoopMonitor:
 
     # -- introspection -------------------------------------------------------
 
-    def recent_verdicts(self, limit: int = 50) -> list[dict[str, Any]]:
-        return list(self._verdicts)[-limit:]
+    def recent_verdicts(self, limit: int = 50, *, org_id: Scope) -> list[dict[str, Any]]:
+        """The latest verdicts of the reader's org, filtered before the limit. A verdict recorded without an org
+        belongs to no org and is never returned for one, and a blank ``org_id`` gets nothing. ``org_id`` has no
+        default: a call that forgets it raises, and so does None. ALL_ORGS reads every org's, and only the operator
+        key's dashboard (KINTSUGI_OPERATOR_KEYS) passes it (kintsugi.org_scope)."""
+        org_id = reader_scope(org_id)        # checked before the history is read, so an empty one refuses None too
+        verdicts = [v for v in self._verdicts if in_scope(v.get("org_id"), org_id)]
+        return verdicts[-limit:]
 
     def status(self) -> dict[str, Any]:
         return {

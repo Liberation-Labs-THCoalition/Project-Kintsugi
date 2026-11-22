@@ -1,7 +1,9 @@
 """Step 3: authentication, org scoping and admin gating (Vera's review of c5d5848, 2026-09-29; CC's design letter).
 
 The route-table test is the check Vera ran by hand, made permanent: any route added later without the principal
-dependency fails here.
+dependency fails here. It walks the route tree as the installed fastapi builds it
+(_endpoints), and a stand-in app with nested includes and mounts checks the walk itself
+against what the server does.
 """
 
 from __future__ import annotations
@@ -12,38 +14,161 @@ from pathlib import Path
 
 import httpx
 import pytest
-from fastapi.routing import APIRoute, APIWebSocketRoute
+from fastapi import APIRouter, Depends, FastAPI
+from fastapi.dependencies.utils import get_dependant
+from starlette.responses import PlainTextResponse
+from starlette.routing import Mount
+from starlette.staticfiles import StaticFiles
 from typer.testing import CliRunner
 
-from kintsugi.api.auth import Principal, require_principal, resolve_org
+from kintsugi.api.auth import Principal, require_admin, require_principal, resolve_org
 from kintsugi.config.settings import settings
 from kintsugi.main import app
 from kintsugi.security.api_keys import KeyStore, get_key_store
 from tests.conftest import mint
 
 PUBLIC_PATHS = {"/api/health", "/"}          # health, and the bare redirect to /dashboard
+PUBLIC_MOUNTS = {"/static"}                  # the dashboard's CSS and JS: a file mount, no routes
 
 
 def _has_dep(dependant, fn) -> bool:
     return any(d.call is fn or _has_dep(d, fn) for d in dependant.dependencies)
 
 
+def _routes(router) -> list:
+    """A router's routes, and the low-priority ones (a frontend build) fastapi 0.138+ keeps."""
+    return [*router.routes, *getattr(router, "_low_priority_routes", [])]
+
+
+def _endpoints(routes, prefix: str = "", included: tuple = ()):
+    """Every endpoint under `routes`: (full path, route, the dependencies its includes add).
+
+    Before 0.137, fastapi copies an included router's routes into the app, each with the
+    include's dependencies already in its dependant. From 0.137 the app keeps one _IncludedRouter
+    per include_router call, holding the original router and the include's prefix and
+    dependencies, and the walk goes into it by those attributes. It goes into a Mount's routes
+    too; a mounted app runs none of the parent's dependencies. A Mount with no routes (a file
+    mount) is an endpoint at its own path, and so is any route type the walk doesn't know; one
+    with no path is named by its type. A mounted app's low-priority routes are not read.
+    """
+    for route in routes:
+        router = getattr(route, "original_router", None)
+        context = getattr(route, "include_context", None)
+        if router is not None and context is not None:
+            yield from _endpoints(_routes(router), prefix + context.prefix,
+                                  included + tuple(context.dependencies))
+        elif isinstance(route, Mount) and route.routes:
+            yield from _endpoints(route.routes, prefix + route.path)
+        else:
+            yield prefix + getattr(route, "path", f"<{type(route).__name__}>"), route, included
+
+
+def _needs_principal(route, included) -> bool:
+    """Whether every request to this endpoint passes require_principal.
+
+    An include's dependencies run only for fastapi's own route types, the ones with a dependant.
+    A plain Starlette route, a mounted app or a file mount gets none of them: it counts as public.
+    """
+    dependant = getattr(route, "dependant", None)
+    if dependant is None:
+        return False
+    return _has_dep(dependant, require_principal) or any(
+        d.dependency is require_principal
+        or _has_dep(get_dependant(path="", call=d.dependency), require_principal)
+        for d in included)
+
+
+def _app_endpoints() -> list:
+    return list(_endpoints(_routes(app.router)))
+
+
 def test_every_route_requires_a_principal_except_the_public_ones():
     checked = 0
-    for route in app.routes:
-        if not isinstance(route, (APIRoute, APIWebSocketRoute)):
-            continue                                              # the /static file mount serves CSS and JS only
-        if route.path in PUBLIC_PATHS:
+    for path, route, included in _app_endpoints():
+        if path in PUBLIC_PATHS:
             continue
-        assert _has_dep(route.dependant, require_principal), f"{route.path} is reachable without a key"
+        if path in PUBLIC_MOUNTS:
+            assert isinstance(route, Mount) and not route.routes, f"{path}: not just files now"
+            continue
+        assert _needs_principal(route, included), f"{path} is reachable without a key"
         checked += 1
     assert checked >= 30                                          # the check saw the real route table
 
 
 def test_the_public_routes_are_only_health_and_the_redirect():
-    public = {r.path for r in app.routes if isinstance(r, (APIRoute, APIWebSocketRoute))
-              and not _has_dep(r.dependant, require_principal)}
-    assert public == PUBLIC_PATHS
+    public = {path for path, route, included in _app_endpoints()
+              if not _needs_principal(route, included)}
+    assert public == PUBLIC_PATHS | PUBLIC_MOUNTS                 # and the dashboard's file mount
+
+
+async def test_the_route_walk_sees_through_nested_includes_and_mounts(tmp_path):
+    """The walk, on a stand-in app with every shape it must see through, agrees with the server."""
+    def ok() -> dict:
+        return {}
+
+    async def plain(request):
+        return PlainTextResponse("ok")
+
+    async def socket(websocket):
+        await websocket.close()
+
+    def bare_app() -> FastAPI:
+        return FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    inner = APIRouter(prefix="/inner")
+    inner.get("/guarded")(ok)
+    inner.websocket("/ws")(socket)
+    outer = APIRouter(prefix="/outer")
+    outer.get("/guarded")(ok)
+    outer.add_route("/plain", plain)            # Starlette's own route: no include dependency runs
+    outer.include_router(inner, prefix="/deep")                   # two includes deep
+    nested = bare_app()
+    nested.get("/leak")(ok)
+    outer.mount("/m", nested)                                     # a mount inside an include
+    admin, public, web = APIRouter(), APIRouter(), APIRouter()
+    admin.get("/admin")(ok)
+    public.get("/open")(ok)
+    public.get("/own", dependencies=[Depends(require_principal)])(ok)
+    if hasattr(web, "frontend"):                # 0.138+: a frontend build, as low-priority routes
+        (tmp_path / "index.html").write_text("ok")
+        web.frontend("/web", directory=tmp_path)
+    mounted = bare_app()
+    mounted.get("/leak")(ok)
+
+    stand_in = bare_app()
+    stand_in.include_router(outer, prefix="/api", dependencies=[Depends(require_principal)])
+    stand_in.include_router(admin, prefix="/x", dependencies=[Depends(require_admin)])
+    stand_in.include_router(public)
+    stand_in.include_router(web, dependencies=[Depends(require_principal)])
+    stand_in.mount("/sub", mounted)             # a mounted app runs no dependency of the parent's
+    stand_in.mount("/files", StaticFiles(directory=tmp_path))
+    expected = {"/api/outer/guarded": True, "/api/outer/deep/inner/guarded": True,
+                "/api/outer/deep/inner/ws": True, "/api/plain": False,
+                "/x/admin": True,                       # require_admin needs the principal itself
+                "/open": False, "/own": True, "/sub/leak": False, "/files": False}
+    # How these two are served changed across fastapi versions, so the server says, below. Before
+    # 0.137 an include drops a Mount; from 0.137 it serves it with no include dependency. 0.138 and
+    # 0.139 run no dependency for a frontend build, not even the include's; later versions run it.
+    by_server = {"/api/m/leak": "/api/m/leak", "<_FrontendRouteGroup>": "/web/index.html"}
+
+    walked = {path: _needs_principal(route, included)
+              for path, route, included in _endpoints(_routes(stand_in.router))}
+    walked_by_server = {name: walked.pop(name, None) for name in by_server}
+    assert walked == expected
+
+    transport = httpx.ASGITransport(app=stand_in, client=("198.51.100.7", 4000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        for path in ("/api/outer/guarded", "/api/outer/deep/inner/guarded", "/api/plain",
+                     "/x/admin", "/open", "/own", "/sub/leak"):
+            status = (await client.get(path)).status_code
+            assert status != 404, path          # the server serves the path the walk named
+            assert (status == 401) is expected[path], (path, status)
+        for name, url in by_server.items():
+            status = (await client.get(url)).status_code
+            if status == 404:                   # not served here, so the walk must not name it
+                assert walked_by_server[name] is None, name
+            else:
+                assert walked_by_server[name] is (status == 401), (name, status)
 
 
 def test_cors_sends_no_credentials_and_allows_only_two_headers():
@@ -55,7 +180,7 @@ def test_cors_sends_no_credentials_and_allows_only_two_headers():
 
 
 def test_docs_are_off_by_default():
-    paths = {getattr(r, "path", None) for r in app.routes}
+    paths = {path for path, _, _ in _app_endpoints()}
     assert not paths & {"/docs", "/redoc", "/openapi.json"}
 
 

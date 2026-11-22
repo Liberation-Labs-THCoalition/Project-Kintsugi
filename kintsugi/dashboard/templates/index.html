@@ -4,7 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Kintsugi — Agent Framework</title>
-<script src="/static/htmx.min.js"></script>
+<!-- htmx never evaluates code from an attribute and never runs a script in swapped-in markup (O12, Vera's review of
+     0dd8de6). The first htmx-config in the document is the one htmx reads, so this one, first in head, can't be
+     overridden by markup further down. Sent with a Content-Security-Policy that runs only nonce'd scripts. -->
+<meta name="htmx-config" content='{"allowEval": false, "allowScriptTags": false}'>
+<script src="/static/htmx.min.js" nonce="{{ csp_nonce }}"></script>
 <style>
   :root {
     --bg: #0d1117; --panel: #161b22; --border: #30363d;
@@ -88,9 +92,8 @@
       <h2>Chat Console</h2>
       <div class="body">
         <div id="chat-log"></div>
-        <form class="inline" hx-post="/dashboard/actions/chat"
-              hx-target="#chat-log" hx-swap="beforeend"
-              hx-on::after-request="this.reset(); document.getElementById('chat-log').scrollTop = 1e9">
+        <form class="inline" id="chat-form" hx-post="/dashboard/actions/chat"
+              hx-target="#chat-log" hx-swap="beforeend">
           <select name="personality">
             {% for p in personalities %}
             <option value="{{ p.name }}">{{ p.display_name }}</option>
@@ -138,19 +141,35 @@
   </div>
 </main>
 
-<script>
+<script nonce="{{ csp_nonce }}">
+  // The chat form's reset and scroll after each send. A listener, because an hx-on attribute is evaluated code and
+  // evaluation is off (htmx-config above).
+  document.getElementById("chat-form").addEventListener("htmx:afterRequest", function () {
+    this.reset();
+    document.getElementById("chat-log").scrollTop = 1e9;
+  });
+</script>
+<script nonce="{{ csp_nonce }}">
   // Live event feed via SSE (newest on top via column-reverse).
+  // Event fields carry member-controlled text (message previews, user labels), so every row is
+  // built from DOM nodes and textContent, never parsed as HTML.
   const feed = document.getElementById("event-feed");
   const es = new EventSource("/api/v1/events/stream");
   let count = 0;
   es.onmessage = (msg) => {
     const e = JSON.parse(msg.data);
-    if (count === 0) feed.innerHTML = "";
+    if (count === 0) feed.replaceChildren();
     const row = document.createElement("div");
-    const t = new Date(e.timestamp).toLocaleTimeString();
-    const who = e.agent_id ? ` <span class="t">${e.agent_id}</span>` : "";
-    row.innerHTML = `<span class="t">${t}</span><span class="type">${e.type}</span>${who}` +
-      `<span>${JSON.stringify(e.data).slice(0, 140)}</span>`;
+    const cell = (cls, text) => {
+      const span = document.createElement("span");
+      if (cls) span.className = cls;
+      span.textContent = text;
+      row.appendChild(span);
+    };
+    cell("t", new Date(e.timestamp).toLocaleTimeString());
+    cell("type", String(e.type));
+    if (e.agent_id) cell("t", String(e.agent_id));
+    cell("", JSON.stringify(e.data).slice(0, 140));
     feed.prepend(row);
     if (++count > 200) feed.removeChild(feed.lastChild);
   };

@@ -58,6 +58,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning("key store check failed: %s", type(exc).__name__)
 
+    # The operator keys (KINTSUGI_OPERATOR_KEYS) are named at startup, and so is every listed id that grants nothing:
+    # resolving them logs both (KeyStore.operator_ids). The retired KINTSUGI_OPERATOR_ORG never gets this far: the
+    # settings refuse to load with it set.
+    try:
+        from kintsugi.security.api_keys import operator_keys
+
+        operator_keys()
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning("operator key check failed: %s", type(exc).__name__)
+
     # Approvals a crash or restart left unrun: run them inside their window, expire the rest.
     try:
         from kintsugi.governance.consumer import sweep_approved

@@ -7,6 +7,12 @@ from typing import Literal
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+OPERATOR_ORG_RETIRED = (
+    "KINTSUGI_OPERATOR_ORG is retired, and Kintsugi will not start while it is set: it made every admin key of that "
+    "org the operator. Remove it, then name the operator's admin keys by id in KINTSUGI_OPERATOR_KEYS "
+    "(comma-separated; `kintsugi keys list` shows the ids). Unset or empty, there is no operator."
+)
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -81,6 +87,17 @@ class Settings(BaseSettings):
     # Auth off is allowed only for local development: with it set, every request not from loopback is refused.
     KINTSUGI_AUTH_DISABLED: bool = False
     KINTSUGI_AUTH_DISABLED_ORG: str = "default"
+    # The operator keys, by key id (`kintsugi keys list`), comma-separated: "3f2a9c1b0d4e,7c0e5a2b9f11". A listed id
+    # that is a live admin key is an operator key: the admin dashboard and the events feed show it every org's agents,
+    # sessions, verdicts and events, and the ones that belong to no org. It stays an admin key. A listed id that is no
+    # key, a member key, a revoked or malformed one, or the id of more than one record grants nothing and is logged.
+    # Every other admin sees only their own org. Empty (the default): no operator. Vera's review of 0dd8de6
+    # (2026-11-21), question 2: "If the setting stays for this branch, make it name key ids, not an org."
+    KINTSUGI_OPERATOR_KEYS: str = ""
+    # Retired 2026-11-21: it made every admin key of one org the operator, including keys minted later for other
+    # reasons. Set at all, even to nothing, it stops the settings from loading, so nothing starts: dropping it quietly
+    # would change who the operator is without a word.
+    KINTSUGI_OPERATOR_ORG: str | None = None
     # FastAPI's /docs, /redoc and /openapi.json enumerate every route, so they are off unless asked for.
     PUBLIC_DOCS: bool = False
     # Oracle hook destinations, chosen by name through the API: name -> URL. The API can pick a name, never supply a
@@ -97,6 +114,15 @@ class Settings(BaseSettings):
         if self.DEPLOYMENT_TIER == "grove":
             self.KINTSUGI_SHADOW_ENABLED = True
         return self
+
+    @field_validator("KINTSUGI_OPERATOR_ORG")
+    @classmethod
+    def _operator_org_is_retired(cls, v: str | None) -> None:
+        # pydantic-settings checks the default too, so None (not set) is the only value that passes. A field validator,
+        # not a model one: its error shows only this field's value, never the other settings (keys, database URL).
+        if v is not None:
+            raise ValueError(OPERATOR_ORG_RETIRED)
+        return None
 
     @field_validator("DATABASE_URL", mode="before")
     @classmethod

@@ -16,6 +16,11 @@ This chip enables grassroots mutual aid by:
 - Managing the communication flow to protect requester privacy
 - Tracking aid fulfillment and generating impact reports
 
+Locations are minimised (kintsugi.skills.location_privacy): a need's or offer's ``location`` may be a street address,
+so everyone but its owner, admins included, sees only its coarse ``area``, in every list, match, status and report
+view. The full location goes to the owner only: no step here releases it to a helper yet (a match confirmation shares
+nothing). Matching compares areas, never locations.
+
 Example usage:
     from kintsugi.skills.community_aid import MutualAidCoordinatorChip
     from kintsugi.skills import SkillRequest, SkillContext, register_chip
@@ -44,6 +49,7 @@ from typing import Any
 from uuid import uuid4
 
 from kintsugi.skills.base import org_scoped  # records kept per organisation
+from kintsugi.skills.location_privacy import area_hints, coarse_area, same_area
 from kintsugi.skills import (
     BaseSkillChip,
     EFEWeights,
@@ -104,6 +110,7 @@ class AidNeed:
     matched_offer_id: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     cancelled_by: str | None = None  # "author" or "admin": who may reopen it
+    area: str | None = None  # the coarse location everyone but the owner sees (kintsugi.skills.location_privacy)
 
 
 @dataclass
@@ -123,6 +130,7 @@ class AidOffer:
     active_matches: list[str] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
     cancelled_by: str | None = None  # "author" or "admin": who may reopen it
+    area: str | None = None  # the coarse location matching uses (kintsugi.skills.location_privacy)
 
 
 @dataclass
@@ -283,7 +291,8 @@ class MutualAidCoordinatorChip(BaseSkillChip):
             category: AidCategory value
             description: Free text description of need
             urgency: AidUrgency value (default: medium)
-            location: Geographic area (optional)
+            location: Where the help is needed, possibly a street address (optional); only the poster sees it
+            neighbourhood / postcode: The coarse area everyone else sees (optional)
             location_radius_km: Search radius (default: 10)
             expires_in_days: Days until expiry (optional)
         """
@@ -295,6 +304,7 @@ class MutualAidCoordinatorChip(BaseSkillChip):
             location=request.entities.get("location"),
             location_radius_km=request.entities.get("location_radius_km", 10.0),
             expires_in_days=request.entities.get("expires_in_days"),
+            **area_hints(request.entities),
         )
 
         # Automatically look for matches
@@ -308,6 +318,7 @@ class MutualAidCoordinatorChip(BaseSkillChip):
                 "need_id": need.id,
                 "category": need.category.value,
                 "urgency": need.urgency.value,
+                "area": need.area,  # what others see in place of the location
                 "potential_matches": len(matches),
             },
             suggestions=[
@@ -328,7 +339,8 @@ class MutualAidCoordinatorChip(BaseSkillChip):
             categories: List of AidCategory values
             description: What help they can provide
             availability: When they're available
-            location: Geographic area (optional)
+            location: Where they are, possibly a street address (optional); only they see it
+            neighbourhood / postcode: The coarse area matching uses (optional)
             location_radius_km: How far they can travel (default: 10)
             capacity: How many people they can help (default: 1)
         """
@@ -340,6 +352,7 @@ class MutualAidCoordinatorChip(BaseSkillChip):
             location=request.entities.get("location"),
             location_radius_km=request.entities.get("location_radius_km", 10.0),
             capacity=request.entities.get("capacity", 1),
+            **area_hints(request.entities),
         )
 
         return SkillResponse(
@@ -350,6 +363,7 @@ class MutualAidCoordinatorChip(BaseSkillChip):
             data={
                 "offer_id": offer.id,
                 "categories": [c.value for c in offer.categories],
+                "area": offer.area,
                 "capacity": offer.capacity,
             },
             suggestions=[
@@ -384,7 +398,7 @@ class MutualAidCoordinatorChip(BaseSkillChip):
             return SkillResponse(
                 content=f"Found {len(needs)} needs you could help with.",
                 success=True,
-                data={"needs": [self._need_to_dict_safe(n) for n in needs]},
+                data={"needs": [self._need_to_dict_safe(n, context) for n in needs]},
             )
 
         return SkillResponse(
@@ -455,7 +469,7 @@ class MutualAidCoordinatorChip(BaseSkillChip):
             return await self._update_offer_status(offer_id, new_status, context)
         else:
             # Return all statuses for this user
-            return await self._get_user_aid_status(context.user_id)
+            return await self._get_user_aid_status(context)
 
     async def _handle_aid_report(
         self, request: SkillRequest, context: SkillContext
@@ -488,6 +502,8 @@ class MutualAidCoordinatorChip(BaseSkillChip):
         location: str | None = None,
         location_radius_km: float = 10.0,
         expires_in_days: int | None = None,
+        neighbourhood: str | None = None,
+        postcode: str | None = None,
     ) -> AidNeed:
         """Post a new need to the mutual aid system.
 
@@ -496,9 +512,10 @@ class MutualAidCoordinatorChip(BaseSkillChip):
             category: Category of aid needed
             description: Description of the need
             urgency: How urgent the need is
-            location: Geographic location
+            location: Where help is needed, possibly a street address; only the requester sees it
             location_radius_km: Radius within which help is sought
             expires_in_days: Days until the need expires
+            neighbourhood, postcode: The coarse area shown in place of the location
 
         Returns:
             The created AidNeed object
@@ -522,6 +539,7 @@ class MutualAidCoordinatorChip(BaseSkillChip):
             created_at=now,
             expires_at=expires_at,
             status=AidStatus.PENDING,
+            area=coarse_area(location, neighbourhood=neighbourhood, postcode=postcode),
         )
 
         self._needs[need.id] = need
@@ -536,6 +554,8 @@ class MutualAidCoordinatorChip(BaseSkillChip):
         location: str | None = None,
         location_radius_km: float = 10.0,
         capacity: int = 1,
+        neighbourhood: str | None = None,
+        postcode: str | None = None,
     ) -> AidOffer:
         """Post an offer to help in the mutual aid system.
 
@@ -544,9 +564,10 @@ class MutualAidCoordinatorChip(BaseSkillChip):
             categories: Categories of aid they can provide
             description: Description of the help offered
             availability: When they're available to help
-            location: Geographic location
+            location: Where they are, possibly a street address; only they see it
             location_radius_km: How far they can travel
             capacity: How many people they can help
+            neighbourhood, postcode: The coarse area matching uses
 
         Returns:
             The created AidOffer object
@@ -565,6 +586,7 @@ class MutualAidCoordinatorChip(BaseSkillChip):
             created_at=now,
             expires_at=None,
             status=AidStatus.PENDING,
+            area=coarse_area(location, neighbourhood=neighbourhood, postcode=postcode),
         )
 
         self._offers[offer.id] = offer
@@ -602,10 +624,10 @@ class MutualAidCoordinatorChip(BaseSkillChip):
             if len(offer.active_matches) >= offer.capacity:
                 continue
 
-            # Check location compatibility (simplified)
-            if need.location and offer.location:
-                if need.location.lower() != offer.location.lower():
-                    continue  # In production, use proper geolocation
+            # Location compatibility on the coarse areas only: comparing full locations would let a member confirm a
+            # guessed address by posting an offer at it and watching what matches
+            if not same_area(need.area, offer.area):
+                continue  # In production, use proper geolocation
 
             # Create match
             match = AidMatch(
@@ -762,13 +784,13 @@ class MutualAidCoordinatorChip(BaseSkillChip):
             return SkillResponse(
                 content=f"Need status updated to {new_status}.",
                 success=True,
-                data=self._need_to_dict_safe(need),
+                data=self._need_to_dict_safe(need, context),
             )
 
         return SkillResponse(
             content=f"Need status: {need.status.value}",
             success=True,
-            data=self._need_to_dict_safe(need),
+            data=self._need_to_dict_safe(need, context),
         )
 
     async def _update_offer_status(
@@ -798,43 +820,46 @@ class MutualAidCoordinatorChip(BaseSkillChip):
             success=True,
         )
 
-    async def _get_user_aid_status(self, user_id: str) -> SkillResponse:
-        """Get all aid activities for a user."""
-        from hashlib import sha256
-        hashed_id = sha256(user_id.encode()).hexdigest()[:16]
-
-        user_needs = [n for n in self._needs.values() if n.requester_id == hashed_id]
-        user_offers = [o for o in self._offers.values() if o.offerer_id == user_id]
+    async def _get_user_aid_status(self, context: SkillContext) -> SkillResponse:
+        """Get all aid activities for the caller (their own needs and offers, in their org)."""
+        user_needs = [n for n in self._needs.values() if _is_author(n.requester_id, context, hashed=True)]
+        user_offers = [o for o in self._offers.values() if _is_author(o.offerer_id, context)]
 
         return SkillResponse(
             content=f"You have {len(user_needs)} needs posted and {len(user_offers)} offers active.",
             success=True,
             data={
-                "needs": [self._need_to_dict_safe(n) for n in user_needs],
+                "needs": [self._need_to_dict_safe(n, context) for n in user_needs],
                 "offers": [self._offer_to_dict(o) for o in user_offers],
             },
         )
 
-    def _need_to_dict_safe(self, need: AidNeed) -> dict[str, Any]:
-        """Convert need to dict, hiding sensitive info."""
-        return {
+    def _need_to_dict_safe(self, need: AidNeed, context: SkillContext) -> dict[str, Any]:
+        """A need as *context* may see it. Everyone in the org sees its coarse area; only the person who posted it,
+        whatever their role, also sees its full location (kintsugi.skills.location_privacy). An admin is not the owner:
+        an org role is not the data subject's consent."""
+        view = {
             "id": need.id,
             "category": need.category.value,
             "description": need.description,
             "urgency": need.urgency.value,
-            "location": need.location,
+            "area": need.area,
             "status": need.status.value,
             "created_at": need.created_at.isoformat(),
         }
+        if _is_author(need.requester_id, context, hashed=True):
+            view["location"] = need.location
+        return view
 
     def _offer_to_dict(self, offer: AidOffer) -> dict[str, Any]:
-        """Convert offer to dict."""
+        """An offer as its owner sees it: shown only in the owner's own status list."""
         return {
             "id": offer.id,
             "categories": [c.value for c in offer.categories],
             "description": offer.description,
             "availability": offer.availability,
-            "location": offer.location,
+            "location": offer.location,  # an offer is shown to its owner only
+            "area": offer.area,
             "capacity": offer.capacity,
             "active_matches": len(offer.active_matches),
             "status": offer.status.value,
