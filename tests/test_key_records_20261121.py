@@ -36,7 +36,9 @@ from kintsugi.main import app
 from kintsugi.security.api_keys import PREFIX, KeyRecord, KeyStore, get_key_store
 from tests.conftest import mint
 
-BAD_ORGS = [None, "", "   "]
+# Not only a missing or blank org: one of another type (round 5's verifier, V1a: letting a non-string org through
+# both layers failed no test). Each is what a hand edit can put in JSON.
+BAD_ORGS = [None, "", "   ", 0, 7, True, False, [], ["org-real"], {}, {"a": 1}]
 BAD_ROLES = ["operator", "Admin", "", None]
 # Every planted record that must read nothing: no org or a blank one, for each role, and an unknown role in a real org.
 BAD = [(org, role) for org in BAD_ORGS for role in ("member", "admin")] + [("org-real", role) for role in BAD_ROLES]

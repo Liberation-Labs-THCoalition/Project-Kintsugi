@@ -25,6 +25,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from jinja2 import nodes
 
 from kintsugi.dashboard.routes import DashboardRoute, router, static_dir, templates
 from kintsugi.main import app
@@ -35,9 +36,30 @@ KNOWN = {"index.html", "partials/agents.html", "partials/chat_turn.html", "parti
          "partials/sessions.html", "partials/skills.html"}
 UNESCAPED = [re.compile(r"\|\s*safe\b"), re.compile(r"\{%-?\s*autoescape\s+false", re.I),
              re.compile(r"\{%-?\s*filter\s+safe\b")]
-EVALUATED = [re.compile(r"\shx-on\b|\sdata-hx-on\b"), re.compile(r"\s(data-)?hx-vars\s*="),
-             re.compile(r"\s(data-)?hx-(vals|headers)\s*=\s*['\"]\s*js:"), re.compile(r"\shx-trigger\s*=\s*['\"][^'\"]*\["),
+# Attribute names are case-insensitive, and htmx 1.9.12 evaluates both js: and javascript: values (round 5's
+# verifier, V4h and V4i: 'javascript:' and an upper-case HX-ON went unseen).
+EVALUATED = [re.compile(r"\s(data-)?hx-on\b", re.I), re.compile(r"\s(data-)?hx-vars\s*=", re.I),
+             re.compile(r"\s(data-)?hx-(vals|headers)\s*=\s*['\"]?\s*(js|javascript):", re.I),
+             re.compile(r"\s(data-)?hx-trigger\s*=\s*['\"]?[^'\"]*\[", re.I),
              re.compile(r"\son[a-z]+\s*=", re.I)]
+# A script that changes htmx's config would undo the page's meta (round 5's verifier, V4c2: a guarded override passed
+# every test). No dashboard script has a reason to touch it, so any mention fails: htmx.config in any spelling, or a
+# config key by name.
+HTMX_CONFIG = [re.compile(r"\bhtmx\s*(\?\.|\.)\s*config\b|\bhtmx\s*\[\s*['\"`]config['\"`]\s*\]"),
+               re.compile(r"\b(allowEval|allowScriptTags|inlineScriptNonce|selfRequestsOnly|historyCacheSize|"
+                          r"includeIndicatorStyles|getCacheBusterParam)\b")]
+# The page's whole policy, held here rather than read from the route: every directive and every source, so dropping
+# one or widening one fails (round 5's verifier, V4d-f: form-action dropped, connect-src or img-src https: survived).
+EXPECTED_POLICY = {
+    "default-src": ["'none'"],
+    "script-src": ["'nonce-{nonce}'"],
+    "style-src": ["'self'", "'unsafe-inline'"],
+    "connect-src": ["'self'"],
+    "img-src": ["'self'"],
+    "form-action": ["'self'"],
+    "base-uri": ["'none'"],
+    "frame-ancestors": ["'none'"],
+}
 PAGES = ["/dashboard", "/dashboard/partials/agents", "/dashboard/partials/sessions", "/dashboard/partials/oracle",
          "/dashboard/partials/skills"]
 
@@ -96,6 +118,47 @@ def test_the_lint_catches(line):
     assert any(p.search(line) for p in UNESCAPED), line
 
 
+def _unescaped(source: str) -> list[str]:
+    """Every place a template turns escaping off, from Jinja's own parse of it, so no spelling or line break hides
+    one (round 5's verifier, V4a and V4m: {% autoescape none %} and a |safe split across lines passed the line lint):
+    any use of the safe filter, in an expression, a set or a filter block; any autoescape modifier whose value isn't
+    the constant true."""
+    tree = templates.env.parse(source)
+    found = [f"line {n.lineno}: |safe" for n in tree.find_all(nodes.Filter) if n.name == "safe"]
+    for n in tree.find_all(nodes.EvalContextModifier):           # {% autoescape %} is the scoped subclass
+        for option in n.options:
+            if option.key == "autoescape" and not (isinstance(option.value, nodes.Const) and option.value.value is True):
+                found.append(f"line {n.lineno}: autoescape {option.value}")
+    return found
+
+
+@pytest.mark.parametrize("name", sorted(KNOWN))
+def test_no_dashboard_template_turns_escaping_off_by_its_parse(name):
+    assert _unescaped(_template_files()[name]) == [], name
+
+
+def test_the_parse_lint_reads_every_template_in_the_folder():
+    for name, text in _template_files().items():
+        assert _unescaped(text) == [], name
+
+
+@pytest.mark.parametrize("source", [
+    "{{ s.agent_id|safe }}", "{{ x | safe }}", "{{ s.user_id|\n safe }}", "{{ x|e|safe }}", "{% set y = x|safe %}",
+    "{% filter safe %}x{% endfilter %}", "{% autoescape false %}x{% endautoescape %}",
+    "{% autoescape False %}x{% endautoescape %}", "{% autoescape none %}x{% endautoescape %}",
+    "{% autoescape None %}x{% endautoescape %}", "{% autoescape 0 %}x{% endautoescape %}",
+    "{% autoescape '' %}x{% endautoescape %}", "{% autoescape x %}y{% endautoescape %}",
+    "{%- autoescape\n none -%}x{% endautoescape %}"])
+def test_the_parse_lint_catches(source):
+    assert _unescaped(source), source
+
+
+@pytest.mark.parametrize("source", ["{{ x }}", "{{ x|e }}", "{{ safe }}", "{{ x.safe }}",
+                                    "{% autoescape true %}x{% endautoescape %}", "{{ x|tojson }}"])
+def test_the_parse_lint_passes(source):
+    assert _unescaped(source) == [], source
+
+
 # --- htmx never evaluates --------------------------------------------------------------------------------------------
 
 async def test_the_page_turns_off_htmx_eval_and_script_tags_in_the_first_config_it_reads(call):
@@ -138,6 +201,45 @@ def test_the_evaluation_lint_reads_attributes_and_skips_comments_and_script_bodi
     marked = _markup(page)
     assert 'hx-on::after-request="this.reset()"' in marked and 'onclick="x()"' in marked
     assert "document.body" not in marked and marked.count("\n") == page.count("\n")
+    # Case and both prefixes htmx evaluates
+    for attr in ['<button HX-ON:click="alert(1)">', '<div Hx-On="click: x()">', """<div hx-vals='javascript:{m: 1}'>""",
+                 """<div HX-VALS='JavaScript:{m: 1}'>""", """<div data-hx-headers="js:{a: b}">""",
+                 '<div data-hx-trigger="click[ctrlKey]">', '<div hx-vals=js:{a:1}>']:
+        assert any(p.search(_markup(attr)) for p in EVALUATED), attr
+    for attr in ['<div hx-vals=\'{"m": 1}\'>', '<div hx-trigger="load, every 5s">', '<div hx-post="/x">']:
+        assert not any(p.search(_markup(attr)) for p in EVALUATED), attr
+
+
+def _scripts() -> list[tuple[str, str]]:
+    """(where, body) for every script the dashboard can run: each template's inline script bodies, and every JS file in
+    static/ but the vendored htmx itself (read against its version by test_the_bundled_htmx_reads_its_config...)."""
+    out = [(f"{name}:{text[:m.start(1)].count(chr(10)) + 1}", m.group(1)) for name, text in _template_files().items()
+           for m in re.finditer(r"<script\b[^>]*>(.*?)</script>", text, re.S | re.I)]
+    out += [(p.name, p.read_text()) for p in static_dir.rglob("*.js") if p.name != "htmx.min.js"]
+    return out
+
+
+@pytest.mark.parametrize("pattern", HTMX_CONFIG, ids=lambda p: p.pattern[:40])
+def test_no_dashboard_script_changes_htmx_config(pattern):
+    assert len([w for w, _ in _scripts() if w.startswith("index.html")]) >= 2        # the chat form's and the feed's
+    hits = [where for where, body in _scripts() if pattern.search(body)]
+    assert hits == [], hits
+
+
+@pytest.mark.parametrize("body", [
+    "htmx.config.allowEval = true;", "if (globalThis.htmx) { htmx.config.allowEval = true; }",
+    "window.htmx.config.allowScriptTags = true", "htmx?.config && 1", 'htmx["config"].x = 1', "htmx['config']",
+    "Object.assign(htmx.config, {a: 1})", "const c = htmx . config;", "const o = {allowEval: true};",
+    "x.inlineScriptNonce = n", "cfg.selfRequestsOnly = false"])
+def test_the_htmx_config_lint_catches(body):
+    assert any(p.search(body) for p in HTMX_CONFIG), body
+
+
+def test_the_htmx_config_lint_passes_the_pages_own_scripts():
+    quiet = ['form.addEventListener("htmx:afterRequest", f)', "document.body.addEventListener('htmx:load', g)",
+             "const configured = 1;"]
+    for body in quiet:
+        assert not any(p.search(body) for p in HTMX_CONFIG), body
 
 
 CHAT_HARNESS = """
@@ -170,12 +272,15 @@ async def test_the_chat_form_still_resets_and_scrolls_after_a_send(call, tmp_pat
 # --- the Content-Security-Policy -----------------------------------------------------------------------------------
 
 def _policy(r: httpx.Response) -> dict[str, list[str]]:
-    header = r.headers.get("content-security-policy")
-    assert header, (r.request.url, "no Content-Security-Policy")
+    headers = r.headers.get_list("content-security-policy")
+    assert len(headers) == 1, (r.request.url, headers)          # none, or two (a browser enforces both), is wrong
     out = {}
-    for part in header.split(";"):
+    for part in headers[0].split(";"):
+        if not part.strip():
+            continue                                             # a trailing ';' is allowed
         name, *sources = part.split()
-        out[name] = sources
+        assert name.lower() not in out, (name, headers[0])      # a browser keeps the first; a second would mislead
+        out[name.lower()] = sources
     return out
 
 
@@ -193,7 +298,37 @@ def _assert_strict(policy: dict[str, list[str]]) -> None:
     assert "object-src" not in policy or policy["object-src"] == ["'none'"]
     for name, sources in policy.items():
         assert not {"'unsafe-eval'", "*", "data:", "'strict-dynamic'"} & set(sources), name
-    _nonce(policy)
+    nonce = _nonce(policy)
+    expected = {name: [s.replace("{nonce}", nonce) for s in sources] for name, sources in EXPECTED_POLICY.items()}
+    assert policy == expected                       # the whole policy: no directive dropped, added or widened
+
+
+def _response(header: str) -> httpx.Response:
+    return httpx.Response(200, headers={"content-security-policy": header}, request=httpx.Request("GET", "http://t/"))
+
+
+GOOD_POLICY = ("default-src 'none'; script-src 'nonce-AAAAAAAAAAAAAAAAAAAAAAAA'; style-src 'self' 'unsafe-inline'; "
+               "connect-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+
+
+def test_the_policy_check_passes_the_policy_it_expects():
+    _assert_strict(_policy(_response(GOOD_POLICY)))
+    _assert_strict(_policy(_response(GOOD_POLICY + ";")))
+
+
+@pytest.mark.parametrize("header", [
+    GOOD_POLICY.replace(" form-action 'self';", ""),                               # V4d: falls back to nothing
+    GOOD_POLICY.replace("connect-src 'self'", "connect-src 'self' https:"),        # V4e
+    GOOD_POLICY.replace("img-src 'self'", "img-src 'self' https:"),                # V4f
+    GOOD_POLICY.replace("style-src 'self' 'unsafe-inline'", "style-src *"),
+    GOOD_POLICY + "; worker-src 'self'",
+    GOOD_POLICY + "; script-src 'unsafe-inline'",                                  # a second, misleading directive
+    GOOD_POLICY.replace("base-uri 'none'", "base-uri 'self'"),
+    GOOD_POLICY.replace("'nonce-AAAAAAAAAAAAAAAAAAAAAAAA'", "'nonce-AAAAAAAAAAAAAAAAAAAAAAAA' 'self'"),
+])
+def test_the_policy_check_fails_a_dropped_added_or_widened_directive(header):
+    with pytest.raises(AssertionError):
+        _assert_strict(_policy(_response(header)))
 
 
 async def test_every_dashboard_page_sends_a_strict_policy_with_a_fresh_nonce(call):

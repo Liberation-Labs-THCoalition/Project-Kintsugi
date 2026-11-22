@@ -27,9 +27,16 @@ ROOT = Path(__file__).resolve().parents[1]
 COMPOSE_FILES = ["docker-compose.yml", "docker-compose.seed.yml", "deployments/multiverse-school/docker-compose.yml"]
 GUARDED_PORTS = {5432: "Postgres", 6379: "Redis"}
 LOOPBACK = "127.0.0.1"
-REQUIRED_VAR = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*:?\?[^}]*\}")       # ${NAME:?msg} or ${NAME?msg}, no default
+# ${NAME:?msg} only: ${NAME?msg} lets a set-but-empty value through, and an empty --requirepass is no password (round 5's
+# verifier, V3e).
+REQUIRED_VAR = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*:\?[^}]*\}")
 URL_PASSWORD = re.compile(r"://[^/@\s:]*:([^@\s]*)@")
-SECRET_NAME = re.compile(r"PASSWORD|PASSWD|SECRET|_PASS$|^PASS", re.I)
+SECRET_NAME = re.compile(r"PASSWORD|PASSWD|SECRET|_PASS$|^PASS|^REDISCLI_AUTH$", re.I)
+# Flags that take a password, in a command, an entrypoint or a healthcheck (round 5's verifier, V3f: a literal after
+# redis-cli -a in a healthcheck passed): redis-cli's -a and --pass, redis-server's --requirepass and --masterauth.
+PASSWORD_FLAGS = {"-a", "--pass", "--password", "--requirepass", "--masterauth"}
+# A shell word: runs of ${...}, quoted text and anything else but space, so a ${VAR:?msg with spaces} stays one word.
+WORD = re.compile(r"""(?:\$\{[^}]*\}|'[^']*'|"[^"]*"|[^\s'"$]+|\$)+""")
 DB_IMAGE = re.compile(r"postgres|pgvector", re.I)
 REDIS_IMAGE = re.compile(r"(^|/)redis(:|$)|valkey", re.I)
 
@@ -76,6 +83,47 @@ def _required(value: str) -> bool:
     return REQUIRED_VAR.fullmatch(value.strip()) is not None
 
 
+def _words(text: str) -> list[str]:
+    """A shell string's words, quotes taken off ('' is an empty word)."""
+    return [re.sub(r"""'([^']*)'|"([^"]*)\"""", lambda m: m.group(1) or m.group(2) or "", w) for w in WORD.findall(text)]
+
+
+def _arg_lists(node):
+    """Every argument list in a service: each list of strings (an exec-form command, entrypoint or healthcheck test),
+    and each string as shell words: a shell form on its own, or an element of such a list that holds a space (like
+    CMD-SHELL's). A list's single-word elements are its arguments, read with the list, not one by one."""
+    if isinstance(node, dict):
+        for v in node.values():
+            yield from _arg_lists(v)
+    elif isinstance(node, list):
+        if node and all(isinstance(v, (str, int, float)) for v in node):
+            yield [str(v) for v in node]
+        for v in node:
+            if isinstance(v, str):
+                if re.search(r"\s", v):
+                    yield _words(v)
+            else:
+                yield from _arg_lists(v)
+    elif isinstance(node, str):
+        yield _words(node)
+
+
+def _password_flags(service: dict) -> list[str]:
+    """Each password flag whose value is not a required ${VAR:?...}: a literal, empty, or missing altogether."""
+    found = []
+    for args in _arg_lists(service):
+        for i, arg in enumerate(args):
+            flag, eq, inline = arg.partition("=")
+            if flag in PASSWORD_FLAGS:
+                value = inline if eq else (args[i + 1] if i + 1 < len(args) else None)
+                if value is None or not _required(value):
+                    found.append(f"{flag} with " + ("no password" if value is None else "a literal password"))
+            elif eq and SECRET_NAME.search(flag) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", flag) \
+                    and not _required(inline):
+                found.append(f"{flag}= with a literal password")                 # REDISCLI_AUTH=x redis-cli ping
+    return found
+
+
 def problems(compose: dict) -> list[str]:
     """Everything wrong with one parsed compose file, as readable lines."""
     found = []
@@ -107,9 +155,7 @@ def problems(compose: dict) -> list[str]:
         if REDIS_IMAGE.search(image):
             if "--requirepass" not in args:
                 found.append(f"{name}: Redis with no --requirepass")
-        for flag, value in zip(args, args[1:]):
-            if flag == "--requirepass" and not _required(value):
-                found.append(f"{name}: --requirepass with a literal password")
+        found += [f"{name}: {problem}" for problem in _password_flags(service)]
     return found
 
 
@@ -141,6 +187,21 @@ SAFE_DB = {"image": "pgvector/pgvector:pg16", "environment": {"POSTGRES_PASSWORD
     ({"image": "redis:7-alpine"}, "Redis with no password"),
     ({"image": "redis:7-alpine", "command": "redis-server --requirepass hunter2"}, "Redis literal password"),
     ({"image": "app", "environment": {"APP_SECRET": "abc"}}, "a literal secret"),
+    # round 5's verifier, V3e and V3f, and their neighbours
+    ({"image": "redis:7-alpine", "command": ["redis-server", "--requirepass", "${PW?x}"]}, "no colon: empty passes"),
+    ({"image": "pgvector/pgvector:pg16", "environment": {"POSTGRES_PASSWORD": "${PW?x}"}}, "env, no colon"),
+    ({"image": "app", "environment": {"DATABASE_URL": "postgresql://k:${PW?x}@db:5432/k"}}, "URL, no colon"),
+    ({"image": "redis:7-alpine", "command": "redis-server --requirepass ''"}, "--requirepass '' (shell)"),
+    ({"image": "redis:7-alpine", "command": ["redis-server", "--requirepass", ""]}, "--requirepass '' (exec)"),
+    ({"image": "redis:7-alpine", "command": ["redis-server", "--requirepass"]}, "--requirepass with nothing after"),
+    ({**SAFE_REDIS, "healthcheck": {"test": ["CMD", "redis-cli", "-a", "hunter2", "ping"]}}, "healthcheck -a"),
+    ({**SAFE_REDIS, "healthcheck": {"test": ["CMD-SHELL", "redis-cli -a hunter2 ping"]}}, "CMD-SHELL -a"),
+    ({**SAFE_REDIS, "healthcheck": {"test": "redis-cli --pass hunter2 ping"}}, "healthcheck --pass"),
+    ({**SAFE_REDIS, "healthcheck": {"test": ["CMD-SHELL", "redis-cli --pass=hunter2 ping"]}}, "--pass="),
+    ({**SAFE_REDIS, "healthcheck": {"test": ["CMD-SHELL", "REDISCLI_AUTH=hunter2 redis-cli ping"]}}, "REDISCLI_AUTH="),
+    ({**SAFE_REDIS, "environment": {"REDISCLI_AUTH": "hunter2"}}, "REDISCLI_AUTH in the environment"),
+    ({**SAFE_REDIS, "command": ["redis-server", "--requirepass", REQ, "--masterauth", "hunter2"]}, "--masterauth"),
+    ({**SAFE_REDIS, "entrypoint": ["sh", "-c", "redis-server --requirepass hunter2"]}, "an entrypoint's shell"),
 ])
 def test_the_checker_flags(service, why):
     assert problems({"services": {"s": service}}), why
@@ -154,6 +215,10 @@ def test_the_checker_flags(service, why):
     {**SAFE_REDIS, "ports": ["127.0.0.1:6379:6379"]},
     {"image": "app", "ports": ["8000:8000"],
      "environment": {"DATABASE_URL": f"postgresql://kintsugi:{REQ}@db:5432/k", "REDIS_URL": "redis://redis:6379/0"}},
+    {**SAFE_REDIS, "healthcheck": {"test": ["CMD", "redis-cli", "-a", REQ, "ping"]}},
+    {**SAFE_REDIS, "healthcheck": {"test": ["CMD-SHELL", f'redis-cli -a "{REQ}" ping']}},
+    {"image": "redis:7-alpine", "command": f"redis-server --requirepass {REQ}"},       # a ${...} with spaces in it
+    {**SAFE_DB, "healthcheck": {"test": ["CMD-SHELL", "pg_isready -U kintsugi"]}},
 ])
 def test_the_checker_passes(service):
     assert problems({"services": {"s": service}}) == []
