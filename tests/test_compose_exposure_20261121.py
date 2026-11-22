@@ -226,10 +226,23 @@ def test_the_checker_passes(service):
 
 # --- the tree's compose files --------------------------------------------------------------------------------------
 
+def _tree_files():
+    """Files the repo ships or is about to: tracked plus untracked-but-not-ignored, so a gitignored agent workspace
+    (.claude/worktrees holds whole old checkouts) isn't read as part of the tree. Outside a git checkout (a git
+    archive), walk the folder instead."""
+    import subprocess
+    try:
+        out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+                             capture_output=True, check=True).stdout
+        return [ROOT / f for f in out.decode().split("\0") if f]
+    except (OSError, subprocess.CalledProcessError):
+        skip = {".git", ".venv", "venv", "node_modules", ".claude"}
+        return [p for p in ROOT.rglob("*") if p.is_file() and not skip & set(p.relative_to(ROOT).parts)]
+
+
 def test_the_list_holds_every_compose_file_in_the_tree():
-    skip = {".git", ".venv", "venv", "node_modules"}
-    found = {p.relative_to(ROOT).as_posix() for pattern in ("*compose*.yml", "*compose*.yaml")
-             for p in ROOT.rglob(pattern) if not skip & set(p.relative_to(ROOT).parts)}
+    found = {p.relative_to(ROOT).as_posix() for p in _tree_files()
+             if p.match("*compose*.yml") or p.match("*compose*.yaml")}
     assert found == set(COMPOSE_FILES)
 
 
