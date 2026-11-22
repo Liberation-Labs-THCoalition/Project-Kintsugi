@@ -199,7 +199,10 @@ by default: no operator), and only it sees every org there, and the events and
 Oracle verdicts that belong to no org. It stays an admin key. Other admin keys
 of its org are not operators, nor is any key minted later, so cross-org power
 attaches to keys you can see, audit and revoke (Vera's review, 2026-11-21):
-revoking an operator key ends it at once. A listed id that is no key, a member
+revoking an operator key refuses its next request at once, but an event stream
+it already has open keeps running until it disconnects (closing open streams on
+revoke is the next branch's work). A revoke from the command line reaches a
+running server when it next reads the key file. A listed id that is no key, a member
 key, revoked, malformed or on more than one record grants nothing; the server
 logs it at startup, and logs each operator key too. The older
 `KINTSUGI_OPERATOR_ORG`, which made every admin key of one org the operator, is
