@@ -7,9 +7,10 @@ its life.
 
 - The key decides the org. A body, query or path ``org_id`` is accepted only if it equals the key's org (for one
   release, for compatibility); a mismatch is 403. ``user_id`` is audit metadata and never grants anything.
-- Two roles: ``member`` and ``admin``. Admin-grade actions depend on ``require_admin``. An admin key of the operator's
-  org (``KINTSUGI_OPERATOR_ORG``, unset by default) is the operator key: the dashboard and the events feed show it
-  every org; every other admin sees only their own org there.
+- Two roles: ``member`` and ``admin``. Admin-grade actions depend on ``require_admin``. An admin key named by id in
+  ``KINTSUGI_OPERATOR_KEYS`` (unset by default: no operator) is an operator key: the dashboard and the events feed
+  show it every org; every other admin, of its org or any other, sees only their own org there. The retired
+  ``KINTSUGI_OPERATOR_ORG`` stops the settings from loading.
 - Unknown, revoked and malformed keys all get the same 401 body, and so does a key whose record has no org, a
   blank one, or a role other than the two.
 - ``KINTSUGI_AUTH_DISABLED=1`` is for local development only: every request not from loopback is refused.
@@ -28,7 +29,7 @@ from fastapi import Depends, HTTPException, Request, status
 
 from kintsugi.config.settings import settings
 from kintsugi.org_scope import ALL_ORGS, Scope
-from kintsugi.security.api_keys import ROLES, get_key_store
+from kintsugi.security.api_keys import ROLES, get_key_store, operator_keys
 
 UNAUTHORIZED = "invalid or missing API key"
 
@@ -45,10 +46,13 @@ class Principal:
 
     @property
     def is_operator(self) -> bool:
-        """An admin key of the operator's org (settings.KINTSUGI_OPERATOR_ORG): the one key that reads every org in
-        the dashboard and the events feed. With no operator org set, no key is one."""
-        operator_org = settings.KINTSUGI_OPERATOR_ORG
-        return self.is_admin and bool(operator_org) and self.org_id == operator_org
+        """An admin key named by id in settings.KINTSUGI_OPERATOR_KEYS that the key store holds as a live admin key
+        (api_keys.operator_keys): the one kind of key that reads every org in the dashboard and the events feed. Not
+        its org: another admin key of the same org is just that org's admin (Vera's review of 0dd8de6, 2026-11-21,
+        question 2). Nothing listed: no key is one. With auth off there is no key, so no operator."""
+        if not self.is_admin or settings.KINTSUGI_AUTH_DISABLED:
+            return False
+        return self.key_id in operator_keys()
 
     @property
     def console_scope(self) -> Scope:

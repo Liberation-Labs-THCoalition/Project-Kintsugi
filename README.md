@@ -193,12 +193,24 @@ Keys: `kintsugi keys list` shows ids and prefixes (never the key); `kintsugi key
 revoke <id>` stops a key at once. Admin keys can change Oracle settings, load
 plugins, reload personalities, initialise orgs and read the event stream; member
 keys work within their own org. The dashboard and the event stream show an
-admin key its own org only. The *operator* is any admin key of the org named in
-`KINTSUGI_OPERATOR_ORG` (unset by default: no operator), and only it sees every
-org there, and the events and Oracle verdicts that belong to no org. That makes
-every admin key of that org, including ones minted later, the operator; the
-next step is a per-key operator flag, so cross-org power attaches to one key you
-can see in `kintsugi keys list`, audit and revoke (Vera's review, 2026-11-21).
+admin key its own org only. An *operator* key is an admin key named by id in
+`KINTSUGI_OPERATOR_KEYS` (comma-separated ids from `kintsugi keys list`; unset
+by default: no operator), and only it sees every org there, and the events and
+Oracle verdicts that belong to no org. It stays an admin key. Other admin keys
+of its org are not operators, nor is any key minted later, so cross-org power
+attaches to keys you can see, audit and revoke (Vera's review, 2026-11-21):
+revoking an operator key ends it at once. A listed id that is no key, a member
+key, revoked, malformed or on more than one record grants nothing; the server
+logs it at startup, and logs each operator key too. The older
+`KINTSUGI_OPERATOR_ORG`, which made every admin key of one org the operator, is
+retired: with it set, even empty, Kintsugi refuses to start and says what to set
+instead.
+
+```bash
+kintsugi keys create --org ops --role admin --label operator   # prints its id
+echo "KINTSUGI_OPERATOR_KEYS=<that id>" >> .env
+```
+
 The dashboard is admin-only; a browser cannot
 add a Bearer header to page loads, so with auth on it needs a proxy that adds
 one (or `KINTSUGI_AUTH_DISABLED=1` on loopback, for local use).

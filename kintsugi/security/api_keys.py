@@ -108,6 +108,10 @@ class KeyStore:
         self.path = Path(os.path.expanduser(str(path)))
         # (mtime, the records, the rows that couldn't be read as records: kept so a write puts them back)
         self._cache: tuple[float, list[KeyRecord], list] | None = None
+        # (the _cache it was resolved from, the listed ids, the operator key ids): resolved, and logged, once per new read
+        # of the file or change to the list. Keyed on the read itself, not the mtime: a revoke a moment after the last
+        # write can leave the mtime as it was, and the operator set must not outlive the revoke.
+        self._operators: tuple[object, frozenset[str], frozenset[str]] | None = None
 
     # --- file handling ---
     @contextmanager
@@ -123,6 +127,7 @@ class KeyStore:
 
     def _read(self) -> list[KeyRecord]:
         if not self.path.exists():
+            self._cache = None          # nothing cached outlives the file (operator_ids keys on it)
             return []
         mtime = self.path.stat().st_mtime
         if self._cache and self._cache[0] == mtime:
@@ -222,6 +227,43 @@ class KeyStore:
                 self._write(records)
         return hit
 
+    def operator_ids(self, listed: frozenset[str]) -> frozenset[str]:
+        """The listed ids that are operator keys: each must be the id of exactly one row in the file, and that row a
+        well-formed, live admin key. Every other listed id grants nothing and is logged; each operator key is logged
+        too, by id, label and org, so the cross-org power is on the record. Both once per change to the file or the
+        list (Vera's review of 0dd8de6, 2026-11-21, question 2)."""
+        records = self._read()
+        if self._operators and self._operators[0] is self._cache and self._operators[1] == listed:
+            return self._operators[2]
+        unread = self._cache[2] if self._cache else []
+        operators = set()
+        for kid in sorted(listed):
+            hits = [r for r in records if r.id == kid]
+            also = sum(isinstance(row, dict) and row.get("id") == kid for row in unread)
+            if not hits and not also:
+                why = "no key has this id"
+            elif len(hits) + also > 1:
+                why = "more than one row in the key file has this id"
+            elif not hits:
+                why = "its row in the key file is malformed"
+            elif hits[0].problem():
+                why = f"its record is refused: {hits[0].problem()}"
+            elif hits[0].revoked_at is not None:
+                why = "the key is revoked"
+            elif hits[0].role != "admin":
+                why = f"it is a {hits[0].role} key, not an admin key"
+            else:
+                operators.add(kid)
+                logger.warning("operator key: %s (%s), org %s: it sees every org on the dashboard and the event "
+                               "stream (KINTSUGI_OPERATOR_KEYS)", kid, hits[0].label or "no label", hits[0].org_id)
+                continue
+            shown = "an entry that looks like a key itself, not a key id (not logged)" if kid.startswith(PREFIX) \
+                else repr(kid[:40])
+            logger.error("KINTSUGI_OPERATOR_KEYS lists %s, which grants nothing: %s", shown, why)
+        result = frozenset(operators)
+        self._operators = (self._cache, listed, result)
+        return result
+
     def get(self, key_id: str) -> KeyRecord | None:
         return next((r for r in self._read() if r.id == key_id), None)
 
@@ -237,6 +279,20 @@ def person_of(identity: str) -> str:
         if rec is not None and rec.person:
             return f"person:{rec.person}"
     return identity
+
+
+def listed_ids(setting: str) -> frozenset[str]:
+    """The key ids in a comma-separated setting, each stripped; blank entries name nothing."""
+    return frozenset(part.strip() for part in (setting or "").split(",") if part.strip())
+
+
+def operator_keys() -> frozenset[str]:
+    """The ids of the operator keys: those listed in settings.KINTSUGI_OPERATOR_KEYS that are live admin keys in the
+    store (KeyStore.operator_ids). Nothing listed: no operator."""
+    from kintsugi.config.settings import settings
+
+    listed = listed_ids(settings.KINTSUGI_OPERATOR_KEYS)
+    return get_key_store().operator_ids(listed) if listed else frozenset()
 
 
 NO_PERSON_NOTE = "approver's person isn't set; the two-person rule assumes distinct keys are distinct people"

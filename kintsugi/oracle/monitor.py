@@ -147,7 +147,7 @@ class OracleLoopMonitor:
         """The latest verdicts of the reader's org, filtered before the limit. A verdict recorded without an org
         belongs to no org and is never returned for one, and a blank ``org_id`` gets nothing. ``org_id`` has no
         default: a call that forgets it raises, and so does None. ALL_ORGS reads every org's, and only the operator
-        key's dashboard (KINTSUGI_OPERATOR_ORG) passes it (kintsugi.org_scope)."""
+        key's dashboard (KINTSUGI_OPERATOR_KEYS) passes it (kintsugi.org_scope)."""
         org_id = reader_scope(org_id)        # checked before the history is read, so an empty one refuses None too
         verdicts = [v for v in self._verdicts if in_scope(v.get("org_id"), org_id)]
         return verdicts[-limit:]

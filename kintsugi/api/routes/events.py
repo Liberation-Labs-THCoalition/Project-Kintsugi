@@ -13,7 +13,7 @@ from kintsugi.api.auth import Principal, require_admin
 from kintsugi.org_scope import reader_scope
 
 # Admin-only (step 3), and per org: each event carries the org of its agent or session, and an admin key sees only its
-# own org's. Only the operator key (KINTSUGI_OPERATOR_ORG) sees every org's, and the events that belong to no org
+# own org's. Only the operator key (KINTSUGI_OPERATOR_KEYS) sees every org's, and the events that belong to no org
 # (batch 8's verifier, O8: an admin of one org read another org's oracle.verdict events here).
 router = APIRouter(prefix="/api/v1/events", tags=["events"], dependencies=[Depends(require_admin)])
 

@@ -66,8 +66,8 @@ def plant(org_id, role) -> dict[str, str]:
 
 
 @pytest.fixture(autouse=True)
-def _no_operator_org(monkeypatch):
-    monkeypatch.setattr(settings, "KINTSUGI_OPERATOR_ORG", "")
+def _no_operator(monkeypatch):
+    monkeypatch.setattr(settings, "KINTSUGI_OPERATOR_KEYS", "")
 
 
 @pytest.fixture

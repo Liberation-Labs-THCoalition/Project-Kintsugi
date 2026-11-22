@@ -1,7 +1,7 @@
 """Oracle Loop endpoints: status, verdict history, and mode control.
 
 Verdicts are per org: each records the org of the agent that produced the turn, and the history shows only the key's
-org's (a verdict with no org is shown to no org's key; only the operator key's dashboard, KINTSUGI_OPERATOR_ORG, shows
+org's (a verdict with no org is shown to no org's key; only the operator key's dashboard, KINTSUGI_OPERATOR_KEYS, shows
 every org's). Before this, a member key of any org read every org's agent ids,
 session ids and skills here (Vera's L5 on the October org-scoping branch, carried to main 2026-11-12).
 

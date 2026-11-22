@@ -4,8 +4,9 @@ Two MEDIUM findings on fix/org-scope-20261112 at efe93fb:
 
 - O8, the rest of it: an admin key of org B read org A's verdicts through GET /dashboard/partials/oracle and
   /api/v1/events/recent (oracle.verdict events carried no org). CC's call: the dashboard and the events feed are
-  per org for an org's admin key; only the operator key, an admin key of settings.KINTSUGI_OPERATOR_ORG (unset by
-  default), sees every org's, and the events that belong to no org.
+  per org for an org's admin key; only an operator key, an admin key named by id in settings.KINTSUGI_OPERATOR_KEYS
+  (unset by default; until 2026-11-21 it was every admin key of one org), sees every org's, and the events that belong
+  to no org.
 - A member chose the agent id 'x/../../oracle-mode' (201), and the admin's agents partial rendered it into
   hx-post="/dashboard/actions/stop/x/../../oracle-mode", which a browser resolves to /dashboard/actions/oracle-mode.
   Ids are now checked when an agent is made, and the template encodes the id as one path segment.
@@ -29,6 +30,7 @@ from kintsugi.config.settings import settings
 from kintsugi.dashboard.routes import templates
 from kintsugi.main import app
 from kintsugi.org_scope import ALL_ORGS
+from kintsugi.security.api_keys import get_key_store
 from tests.conftest import mint
 
 
@@ -37,8 +39,8 @@ def new_org() -> str:
 
 
 @pytest.fixture(autouse=True)
-def _no_operator_org(monkeypatch):
-    monkeypatch.setattr(settings, "KINTSUGI_OPERATOR_ORG", "")
+def _no_operator(monkeypatch):
+    monkeypatch.setattr(settings, "KINTSUGI_OPERATOR_KEYS", "")
 
 
 @pytest.fixture
@@ -147,20 +149,24 @@ async def test_only_the_operator_key_sees_every_org_and_the_events_of_none(call,
     orgless = get_event_bus().publish("test.orgless", {"marker": uuid.uuid4().hex})
     marker = orgless.data["marker"]
 
-    admin_op, member_op = mint("admin", org_op), mint("member", org_op)
-    before = await console(call, admin_op)                   # no operator org set: just another org's admin
+    op, op_key = get_key_store().create(org_op, "admin", "operator")
+    admin_op, member_op = {"Authorization": f"Bearer {op_key}"}, mint("member", org_op)
+    before = await console(call, admin_op)                   # no operator key named: just another org's admin
     assert agent_a not in before["oracle"] and agent_b not in before["oracle"] and marker not in before["events"]
 
-    monkeypatch.setattr(settings, "KINTSUGI_OPERATOR_ORG", org_op)
+    monkeypatch.setattr(settings, "KINTSUGI_OPERATOR_KEYS", op.id)
     seen = await console(call, admin_op)
     for agent in (agent_a, agent_b):
         assert agent in seen["oracle"] and agent in seen["agents"] and agent in seen["events"]
     assert marker in seen["events"]
-    # The operator org's member key is not an operator (here, and as a principal anywhere else that asks), and other
-    # orgs' admins stay scoped
+    # Another admin key of the same org is not an operator, nor is the org's member key (here, and as a principal
+    # anywhere else that asks), and other orgs' admins stay scoped
+    seen_by_peer = await console(call, mint("admin", org_op))
+    assert agent_a not in seen_by_peer["oracle"] and marker not in seen_by_peer["events"]
     assert (await call("GET", "/api/v1/events/recent", member_op)).status_code == 403
-    assert not Principal(org_id=org_op, key_id="k", role="member").is_operator
-    assert Principal(org_id=org_op, key_id="k", role="admin").is_operator
+    assert not Principal(org_id=org_op, key_id=op.id, role="member").is_operator
+    assert not Principal(org_id=org_op, key_id="k", role="admin").is_operator
+    assert Principal(org_id=org_op, key_id=op.id, role="admin").is_operator
     seen_by_a = await console(call, mint("admin", org_a))
     assert agent_b not in seen_by_a["oracle"] and marker not in seen_by_a["events"]
 

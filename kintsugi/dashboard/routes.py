@@ -69,7 +69,7 @@ class DashboardRoute(APIRoute):
 
 # The admin console: its actions change state, so the whole dashboard is admin-only (step 3). Its partials show the key's
 # own org's agents, sessions and Oracle verdicts, and its actions reach only that org's agents; only the operator key
-# (KINTSUGI_OPERATOR_ORG) sees and stops every org's (batch 8's verifier, O8: an admin of one org read another's
+# (KINTSUGI_OPERATOR_KEYS) sees and stops every org's (batch 8's verifier, O8: an admin of one org read another's
 # verdicts here). The Oracle mode is one setting for the whole server, as on PUT /api/v1/oracle/mode.
 router = APIRouter(prefix="/dashboard", tags=["dashboard"], include_in_schema=False, route_class=DashboardRoute,
                    dependencies=[Depends(require_admin)])

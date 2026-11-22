@@ -17,6 +17,7 @@ def _isolated_auth_files(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "ONCALL_FILE", str(tmp_path / "oncall.json"))
     monkeypatch.setattr(settings, "ONCALL_ALERTS_FILE", str(tmp_path / "oncall_alerts.json"))
     monkeypatch.setattr(settings, "KINTSUGI_AUTH_DISABLED", False)
+    monkeypatch.setattr(settings, "KINTSUGI_OPERATOR_KEYS", "")          # no operator unless a test names one
 
 
 def mint(role: str = "admin", org: str = "default", label: str = "test") -> dict[str, str]:

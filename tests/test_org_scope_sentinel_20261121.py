@@ -26,6 +26,7 @@ from kintsugi.dashboard.routes import _in_scope
 from kintsugi.oracle.hooks import AgentTurn
 from kintsugi.oracle.monitor import OracleLoopMonitor
 from kintsugi.org_scope import ALL_ORGS, _AllOrgs, in_scope, reader_scope
+from kintsugi.security.api_keys import get_key_store
 
 PACKAGE = Path(kintsugi.__file__).resolve().parent
 
@@ -128,16 +129,18 @@ def test_the_sentinel_is_one_object_and_no_string():
 
 # --- ALL_ORGS comes only from the operator path --------------------------------------------------------------------
 
-@pytest.mark.parametrize("operator_org", ["", "org-op"])
-def test_console_scope_is_all_orgs_only_for_an_admin_key_of_the_operator_org(operator_org, monkeypatch):
-    monkeypatch.setattr(settings, "KINTSUGI_OPERATOR_ORG", operator_org)
+@pytest.mark.parametrize("listed", [False, True])
+def test_console_scope_is_all_orgs_only_for_a_listed_admin_key(listed, monkeypatch):
+    op, _ = get_key_store().create("org-op", "admin", "operator")
+    monkeypatch.setattr(settings, "KINTSUGI_OPERATOR_KEYS", op.id if listed else "")
     for org in ("org-op", "org-x", ""):
-        for role in ("member", "admin"):
-            scope = Principal(org_id=org, key_id="k", role=role).console_scope
-            if operator_org and org == operator_org and role == "admin":
-                assert scope is ALL_ORGS
-            else:
-                assert scope == org and scope is not ALL_ORGS, (org, role)
+        for key_id in (op.id, "k"):
+            for role in ("member", "admin"):
+                scope = Principal(org_id=org, key_id=key_id, role=role).console_scope
+                if listed and key_id == op.id and role == "admin":
+                    assert scope is ALL_ORGS
+                else:
+                    assert scope == org and scope is not ALL_ORGS, (org, key_id, role)
 
 
 def _names(tree: ast.AST):
