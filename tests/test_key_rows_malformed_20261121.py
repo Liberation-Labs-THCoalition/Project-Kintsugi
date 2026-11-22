@@ -74,10 +74,14 @@ MALFORMED = [
 
 @pytest.fixture
 async def call():
+    """One request through the real app, answered as a client sees it: an exception in the app is the 500 it sends,
+    not an exception raised into the test (Starlette re-raises after answering, and httpx passes that on by default).
+    The old failure was exactly that 500 for every key, so these tests must see it as a status (round 6's mutant M11
+    raised instead, and an exception is not a kill)."""
     spawned: list[tuple[str, dict]] = []
 
     async def _call(method: str, path: str, headers: dict, **kw) -> httpx.Response:
-        transport = httpx.ASGITransport(app=app)
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
         async with httpx.AsyncClient(transport=transport, base_url="http://test", headers=headers) as c:
             r = await c.request(method, path, **kw)
         if method == "POST" and path == "/api/v1/agents" and r.status_code == 201:
@@ -86,7 +90,7 @@ async def call():
 
     yield _call
     for agent, headers in spawned:
-        transport = httpx.ASGITransport(app=app)
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
         async with httpx.AsyncClient(transport=transport, base_url="http://test", headers=headers) as c:
             await c.delete(f"/api/v1/agents/{agent}")
 
