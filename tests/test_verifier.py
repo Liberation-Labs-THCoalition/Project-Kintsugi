@@ -14,6 +14,7 @@ from kintsugi.kintsugi_engine.verifier import (
     VerifierConfig,
     VerifierVerdict,
 )
+from kintsugi.security.invariants import InvariantChecker, InvariantContext
 
 
 # ---------------------------------------------------------------------------
@@ -33,6 +34,7 @@ class TestVerificationResult:
         from datetime import datetime, timezone
         vr = VerificationResult(
             verdict=VerifierVerdict.APPROVE,
+            safety_checked=True,
             safety_passed=True,
             quality_score=0.9,
             alignment_score=1.0,
@@ -64,13 +66,22 @@ def _make_verifier(threshold=0.15, min_quality=0.6, invariant_checker=None):
     return Verifier(config=cfg, invariant_checker=invariant_checker)
 
 
+def _safe_context():
+    """A context the real InvariantChecker checks and passes (a safe shell command).
+
+    APPROVE needs a safety check that ran (2026-12-12): an unchecked verification escalates.
+    """
+    return InvariantContext(command="ls -la")
+
+
 class TestVerifyIdentical:
     def test_identical_outputs_approve(self):
-        v = _make_verifier()
+        v = _make_verifier(invariant_checker=InvariantChecker())
         outputs = [{"text": "hello world", "tool": "search"}]
-        result = v.verify(outputs, list(outputs))
+        result = v.verify(outputs, list(outputs), invariant_context=_safe_context())
         assert result.verdict == VerifierVerdict.APPROVE
         assert result.swei_divergence < 0.15
+        assert result.safety_checked is True
         assert result.safety_passed is True
 
 
@@ -94,6 +105,7 @@ class TestVerifyInvariantFailure:
         ctx = object()
         result = v.verify([{"a": 1}], [{"a": 1}], invariant_context=ctx)
         assert result.verdict == VerifierVerdict.REJECT
+        assert result.safety_checked is True
         assert result.safety_passed is False
         assert "Invariant failures" in result.rationale
         checker.check_all.assert_called_once_with(ctx)
@@ -191,9 +203,9 @@ class TestComputeAlignment:
 class TestVerdictBoundaries:
     def test_at_threshold_approve(self):
         """SWEI exactly at threshold should EXTEND (> threshold)."""
-        v = _make_verifier(threshold=0.0, min_quality=0.0)
-        # Both empty -> swei=0 -> not > 0 -> APPROVE
-        result = v.verify([], [])
+        v = _make_verifier(threshold=0.0, min_quality=0.0, invariant_checker=InvariantChecker())
+        # Both empty -> swei=0 -> not > 0 -> APPROVE (safety checked and passed)
+        result = v.verify([], [], invariant_context=_safe_context())
         assert result.verdict == VerifierVerdict.APPROVE
 
     def test_escalate_above_2x(self):

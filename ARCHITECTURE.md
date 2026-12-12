@@ -208,7 +208,7 @@ Input Stream
    - **Divergence metric (SWEI)**: Degree of behavioral divergence between Primary and Shadow under identical inputs — this IS the Self-World Entanglement Index, measured empirically rather than computed theoretically
 
 5. **Decision**:
-   - **Approve**: Modification promoted to Primary. Golden trace logged to Temporal Memory.
+   - **Approve**: Modification promoted to Primary. Golden trace logged to Temporal Memory. Only a verification whose safety check ran and passed can approve or promote: one whose safety wasn't checked escalates for human review (2026-12-12).
    - **Reject**: Modification discarded. Rejection reason logged.
    - **Extend**: Borderline results — extend evaluation window.
    - **Escalate**: High-stakes modification — route to Consensus Gate for human approval.

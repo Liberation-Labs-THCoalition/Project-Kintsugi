@@ -3,6 +3,13 @@
 The Verifier scores safety, quality, and alignment, then computes a
 behavioural divergence metric (SWEI) to decide whether a modification
 should be approved, rejected, extended, or escalated.
+
+A safety check that didn't run is not a safety check that passed: without
+both an invariant checker and an invariant context, the result says
+``safety_checked=False, safety_passed=False``, and a verification that would
+otherwise APPROVE is ESCALATEd for human review instead (CC's design call,
+2026-12-12; Thomas 11-15: "When something is unsafe: pause or contain it
+first, then make it robust").
 """
 
 from __future__ import annotations
@@ -29,9 +36,15 @@ class VerifierVerdict(str, Enum):
 
 @dataclass(frozen=True)
 class VerificationResult:
-    """Immutable outcome of a verification pass."""
+    """Immutable outcome of a verification pass.
+
+    ``safety_checked`` says whether the invariant check ran at all;
+    ``safety_passed`` is True only when it ran and every invariant passed.
+    An unchecked result is never ``safety_passed=True``.
+    """
 
     verdict: VerifierVerdict
+    safety_checked: bool
     safety_passed: bool
     quality_score: float
     alignment_score: float
@@ -97,16 +110,21 @@ class Verifier:
         cfg = self._config
         rationale_parts: List[str] = []
 
-        # 1. Safety check
-        safety_passed = True
-        if invariant_context is not None and self._invariant_checker is not None:
+        # 1. Safety check.  It runs only with both a checker and a context;
+        #    when it doesn't run, safety is unchecked, never passed.
+        safety_checked = (
+            invariant_context is not None and self._invariant_checker is not None
+        )
+        safety_passed = False
+        if safety_checked:
             inv_result = self._invariant_checker.check_all(invariant_context)
-            safety_passed = inv_result.all_passed
+            safety_passed = inv_result.all_passed is True
             if not safety_passed:
                 rationale = f"Invariant failures: {inv_result.failures}"
                 logger.warning("Verification REJECT: %s", rationale)
                 return VerificationResult(
                     verdict=VerifierVerdict.REJECT,
+                    safety_checked=True,
                     safety_passed=False,
                     quality_score=0.0,
                     alignment_score=0.0,
@@ -116,7 +134,15 @@ class Verifier:
                 )
             rationale_parts.append("safety: passed")
         else:
-            rationale_parts.append("safety: skipped (no context)")
+            missing = [
+                name
+                for name, value in (
+                    ("invariant checker", self._invariant_checker),
+                    ("invariant context", invariant_context),
+                )
+                if value is None
+            ]
+            rationale_parts.append(f"safety: not checked (no {' or '.join(missing)})")
 
         # 2. Quality check
         quality = self._compute_quality(primary_outputs, shadow_outputs)
@@ -141,6 +167,16 @@ class Verifier:
         elif quality < cfg.min_quality_score:
             verdict = VerifierVerdict.REJECT
             rationale_parts.append("verdict: REJECT (low quality)")
+        elif not safety_checked:
+            # Every other rule would APPROVE, but nothing checked safety:
+            # a person decides, not the verifier.
+            verdict = VerifierVerdict.ESCALATE
+            rationale_parts.append(
+                "verdict: ESCALATE (would APPROVE; safety not checked: human review)"
+            )
+            logger.warning(
+                "Verification APPROVE downgraded to ESCALATE: safety not checked: human review"
+            )
         else:
             verdict = VerifierVerdict.APPROVE
             rationale_parts.append("verdict: APPROVE")
@@ -150,6 +186,7 @@ class Verifier:
 
         return VerificationResult(
             verdict=verdict,
+            safety_checked=safety_checked,
             safety_passed=safety_passed,
             quality_score=quality,
             alignment_score=alignment,

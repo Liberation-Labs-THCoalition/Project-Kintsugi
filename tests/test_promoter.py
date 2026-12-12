@@ -23,8 +23,10 @@ from kintsugi.kintsugi_engine.verifier import (
 # ---------------------------------------------------------------------------
 
 def _vresult(verdict: VerifierVerdict, swei: float = 0.05) -> VerificationResult:
+    """A verification whose safety check ran and passed: the only kind an APPROVE promotes (2026-12-12)."""
     return VerificationResult(
         verdict=verdict,
+        safety_checked=True,
         safety_passed=True,
         quality_score=0.9,
         alignment_score=1.0,

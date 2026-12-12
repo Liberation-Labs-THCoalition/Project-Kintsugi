@@ -510,6 +510,9 @@ kintsugi/
    - Regression check: did Shadow fail where Primary succeeded?
    - SWEI calculation: degree of behavioral divergence (empirical metric)
    - Verdict: APPROVE / REJECT / EXTEND / ESCALATE with rationale
+   - A safety check that didn't run (no invariant checker or no invariant context) is reported as
+     `safety_checked=False, safety_passed=False`, and a verification that would otherwise APPROVE is ESCALATEd for
+     human review instead (2026-12-12)
 
 3. **Formal Invariants** (`security/invariants.py`):
    - Boolean checks independent of Verifier LLM:
@@ -521,7 +524,9 @@ kintsugi/
    - Any invariant failure → automatic REJECT regardless of Verifier
 
 4. **Promoter** (`kintsugi_engine/promoter.py`):
-   - APPROVE: hot-swap Primary config, log golden trace to Temporal Memory
+   - APPROVE: hot-swap Primary config, log golden trace to Temporal Memory, only when the verification's safety check
+     ran and passed (`safety_checked` and `safety_passed`); an APPROVE without both is ESCALATEd, config unchanged
+     (2026-12-12)
    - REJECT: discard modification, log rejection reason
    - EXTEND: increase evaluation window, continue
    - ESCALATE: create Consensus Gate item

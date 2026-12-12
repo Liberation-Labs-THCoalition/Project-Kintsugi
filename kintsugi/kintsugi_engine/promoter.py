@@ -60,8 +60,12 @@ class PromoterConfig:
 class Promoter:
     """Applies verified modifications and maintains rollback history.
 
-    Only APPROVE verdicts result in config changes.  All other verdicts
-    pass through as-is with the current config unchanged.
+    Only an APPROVE verdict whose safety check ran and passed
+    (``safety_checked`` and ``safety_passed`` both True) results in a
+    config change.  An APPROVE without both is ESCALATEd for human review,
+    config unchanged: a layer of its own, so a VerificationResult built
+    anywhere but the Verifier can't promote an unchecked change.  All
+    other verdicts pass through as-is with the current config unchanged.
     """
 
     def __init__(self, config: PromoterConfig | None = None) -> None:
@@ -83,6 +87,20 @@ class Promoter:
         PROMOTE or the unchanged config otherwise.
         """
         verdict = verification.verdict
+
+        if verdict == VerifierVerdict.APPROVE and not (
+            getattr(verification, "safety_checked", False) is True
+            and getattr(verification, "safety_passed", False) is True
+        ):
+            logger.warning(
+                "APPROVE for shadow %s without a passed safety check "
+                "(safety_checked=%r, safety_passed=%r): escalating for human "
+                "review, config unchanged",
+                shadow_id,
+                getattr(verification, "safety_checked", None),
+                getattr(verification, "safety_passed", None),
+            )
+            return PromotionAction.ESCALATE, copy.deepcopy(current_config)
 
         if verdict == VerifierVerdict.APPROVE:
             new_config = self._apply_modification(
