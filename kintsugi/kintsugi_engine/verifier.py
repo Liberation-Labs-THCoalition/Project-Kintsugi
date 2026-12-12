@@ -47,7 +47,10 @@ class VerificationResult:
     """Immutable outcome of a verification pass.
 
     ``safety_checked`` says the invariant check ran: a checker and a context
-    were given, at least one invariant evaluated, and none was half given.
+    were given, at least one known invariant evaluated, and none was half
+    given.  One exception: when the checker reports a failure, the result is
+    a REJECT with ``safety_checked=True`` whatever else it says (an invariant
+    found something, so the check counts as having run).
     ``safety_passed`` is True only when it ran and no invariant failed.
     ``Verifier.verify`` never returns an unchecked result with
     ``safety_passed=True``.  The dataclass doesn't enforce that, and nothing
@@ -144,7 +147,12 @@ class Verifier:
                     checked_at=datetime.now(timezone.utc),
                 )
             # A result without these fields names nothing that ran: unchecked.
-            ran = tuple(getattr(inv_result, "ran", ()) or ())
+            # Only the known invariants' names count (CC, 2026-12-12, round-2 verifier's nit): a result whose
+            # ``ran`` holds '', None, an unknown name, or a bare string split into characters names nothing.
+            ran = tuple(
+                n for n in (getattr(inv_result, "ran", ()) or ())
+                if isinstance(n, str) and n in _KNOWN_INVARIANTS
+            )
             incomplete = tuple(getattr(inv_result, "incomplete", ()) or ())
             if ran and not incomplete:
                 safety_checked = True
@@ -327,6 +335,12 @@ class Verifier:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+# The invariants kintsugi.security.invariants runs (InvariantResult.ran names).  A name not in this set doesn't
+# count as a check that ran: an invariant added there must be added here before it can make a result "checked"
+# (fail closed).
+_KNOWN_INVARIANTS = frozenset({"shell_safety", "egress", "budget", "pii_redacted", "intent_signature"})
+
 
 # The invariants that take a pair of context fields (kintsugi.security.invariants):
 # with one field of a pair and not the other, the invariant can't run.  Used only

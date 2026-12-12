@@ -458,3 +458,35 @@ class TestDuckTypedResults:
         assert current == {"old": 1}
         assert traces == []
         assert any("without a passed safety check" in m for m in _warnings(caplog, PROMOTER_LOG))
+
+
+class TestRoundTwoNits:
+    """CC, 2026-12-12: the round-2 verifier's nits (a ran list that names no known invariant; the Promoter's
+    'exactly True' claim, its mutant X2)."""
+
+    @pytest.mark.parametrize("ran", [("",), (None,), (False,), "shell_safety", ("not_an_invariant",), ()])
+    def test_a_ran_that_names_no_known_invariant_is_unchecked(self, ran):
+        checker = _checker_returning(SimpleNamespace(all_passed=True, failures=[], ran=ran, incomplete=()))
+        result = Verifier(invariant_checker=checker).verify(IDENTICAL, list(IDENTICAL), invariant_context=object())
+        assert result.verdict == VerifierVerdict.ESCALATE
+        assert result.safety_checked is False
+        assert result.safety_passed is False
+        action, cfg, _, traces = _promote(result)
+        assert action == PromotionAction.ESCALATE
+        assert cfg == {"old": 1}
+        assert traces == []
+
+    def test_a_known_name_beside_junk_still_counts(self):
+        checker = _checker_returning(SimpleNamespace(all_passed=True, failures=[], ran=("", "shell_safety"), incomplete=()))
+        result = Verifier(invariant_checker=checker).verify(IDENTICAL, list(IDENTICAL), invariant_context=object())
+        assert result.verdict == VerifierVerdict.APPROVE
+        assert result.safety_checked is True
+
+    def test_promoter_needs_both_flags_exactly_true(self, caplog):
+        """safety_checked=1, safety_passed=1 are truthy but not True: the Promoter escalates (kills X2)."""
+        caplog.set_level(logging.DEBUG)
+        truthy = SimpleNamespace(verdict=VerifierVerdict.APPROVE, swei_divergence=0.0, safety_checked=1, safety_passed=1)
+        action, cfg, current, traces = _promote(truthy)
+        assert action == PromotionAction.ESCALATE
+        assert cfg == {"old": 1}
+        assert traces == []

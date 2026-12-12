@@ -512,7 +512,8 @@ kintsugi/
    - Verdict: APPROVE / REJECT / EXTEND / ESCALATE with rationale
    - Safety counts as checked (`safety_checked=True`) only when an invariant checker and an invariant context were
      both given, the checker's result names at least one invariant that ran (`InvariantResult.ran`), and none whose
-     context was half given (`InvariantResult.incomplete`). An invariant that ran and failed REJECTs. Anything less
+     context was half given (`InvariantResult.incomplete`). Only the five known invariant names count as having run. A
+     reported failure REJECTs, with `safety_checked=True` whatever else the result says. Anything less
      (no checker, no context, a context under which no invariant applies, a half-given pair, a checker result without
      those fields) is reported as `safety_checked=False, safety_passed=False`, and a verification that would
      otherwise APPROVE is ESCALATEd for human review instead (2026-12-12)
