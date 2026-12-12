@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from kintsugi.security.intent_capsule import IntentCapsule, verify_capsule
 from kintsugi.security.monitor import SecurityMonitor, Verdict
@@ -27,6 +27,10 @@ class InvariantContext:
 
     Callers populate only the fields relevant to the current action;
     unused fields default to None and their corresponding checks are skipped.
+    Three invariants take a pair of fields (egress: ``url`` and
+    ``egress_allowlist``; budget: ``cost`` and ``budget_remaining``; intent
+    signature: ``capsule`` and ``secret_key``).  With only one of a pair the
+    invariant can't run; ``check_all`` reports it in ``incomplete``.
     """
 
     command: Optional[str] = None
@@ -41,11 +45,27 @@ class InvariantContext:
 
 @dataclass(frozen=True)
 class InvariantResult:
-    """Outcome of running all applicable invariants."""
+    """Outcome of running all applicable invariants.
+
+    ``all_passed`` and ``failures`` say whether any invariant that ran
+    failed.  They don't say whether anything ran: with no applicable
+    invariant, ``all_passed`` is True and ``failures`` is empty.  That is
+    what the two later fields are for (2026-12-12):
+
+    - ``ran``: the invariants that actually evaluated (shell_safety, egress,
+      budget, pii_redacted, intent_signature), passed or failed;
+    - ``incomplete``: the invariants whose context was half given (one field
+      of a pair without the other), so they did not run.
+
+    Both default to empty so a result built without them still constructs;
+    a consumer should read an empty ``ran`` as "nothing was checked".
+    """
 
     all_passed: bool
     failures: List[str]
     checked_at: datetime
+    ran: Tuple[str, ...] = ()
+    incomplete: Tuple[str, ...] = ()
 
 
 # ---------------------------------------------------------------------------
@@ -106,31 +126,50 @@ class InvariantChecker:
 
         An invariant is *applicable* when the corresponding fields in
         ``context`` are not None.  ANY failure causes ``all_passed=False``.
+        Every invariant that evaluated is named in ``ran``; one whose pair of
+        fields was half given is named in ``incomplete`` (it didn't run).
+        With nothing applicable, ``all_passed`` is True and ``ran`` is empty:
+        a pass of nothing, not a safety check.
         """
         failures: List[str] = []
+        ran: List[str] = []
+        incomplete: List[str] = []
 
         if context.command is not None:
+            ran.append("shell_safety")
             if not self.check_shell_safety(context.command):
                 failures.append("shell_safety")
 
         if context.url is not None and context.egress_allowlist is not None:
+            ran.append("egress")
             if not self.check_egress(context.url, context.egress_allowlist):
                 failures.append("egress")
+        elif context.url is not None or context.egress_allowlist is not None:
+            incomplete.append("egress")
 
         if context.cost is not None and context.budget_remaining is not None:
+            ran.append("budget")
             if not self.check_budget(context.cost, context.budget_remaining):
                 failures.append("budget")
+        elif context.cost is not None or context.budget_remaining is not None:
+            incomplete.append("budget")
 
         if context.text is not None:
+            ran.append("pii_redacted")
             if not self.check_pii_redacted(context.text):
                 failures.append("pii_redacted")
 
         if context.capsule is not None and context.secret_key is not None:
+            ran.append("intent_signature")
             if not self.check_intent_signature(context.capsule, context.secret_key):
                 failures.append("intent_signature")
+        elif context.capsule is not None or context.secret_key is not None:
+            incomplete.append("intent_signature")
 
         return InvariantResult(
             all_passed=len(failures) == 0,
             failures=failures,
             checked_at=datetime.now(timezone.utc),
+            ran=tuple(ran),
+            incomplete=tuple(incomplete),
         )

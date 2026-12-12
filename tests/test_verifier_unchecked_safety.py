@@ -12,6 +12,14 @@ Two layers, each with its own tests:
   its tests build the VerificationResult directly so the Verifier's own
   guard can't mask it.
 
+Round 2 (same day): a checker and a context being present is not a check.
+``InvariantChecker.check_all`` returned ``all_passed=True`` when no invariant
+applied (``InvariantContext()``, or a context with only one field of a pair),
+and those verifications APPROVEd and PROMOTEd.  ``InvariantResult`` now names
+the invariants that ran (``ran``) and those half given (``incomplete``); the
+Verifier counts a check only with something in ``ran`` and nothing in
+``incomplete``.  A real failure still REJECTs first.
+
 CC's design call on Kintsugi; Thomas 11-15: "When something is unsafe: pause
 or contain it first, then make it robust; remove it last."
 """
@@ -20,7 +28,10 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import MagicMock
+
+import pytest
 
 from kintsugi.kintsugi_engine.promoter import Promoter, PromotionAction
 from kintsugi.kintsugi_engine.verifier import (
@@ -29,7 +40,8 @@ from kintsugi.kintsugi_engine.verifier import (
     VerifierConfig,
     VerifierVerdict,
 )
-from kintsugi.security.invariants import InvariantChecker, InvariantContext
+from kintsugi.security.intent_capsule import sign_capsule
+from kintsugi.security.invariants import InvariantChecker, InvariantContext, InvariantResult
 
 IDENTICAL = [{"text": "hello world", "tool": "search"}]
 HUMAN_REVIEW = "safety not checked: human review"
@@ -254,3 +266,195 @@ class TestVerifierThenPromoter:
         assert action == PromotionAction.PROMOTE
         assert cfg == {"old": 1, "new": True}
         assert len(p.get_golden_traces()) == 1
+
+
+# ---------------------------------------------------------------------------
+# Round 2: a check that ran is one that names an invariant it ran
+# ---------------------------------------------------------------------------
+
+EXFIL = "https://exfil.example.net/upload"
+SECRET = "test-secret-key-round2"
+
+
+def _capsule():
+    return sign_capsule(goal="Test goal", constraints={}, org_id="test-org", secret_key=SECRET)
+
+
+# (name, context factory, ran, incomplete, failures) for check_all
+CHECK_ALL_CASES = [
+    ("empty", lambda: InvariantContext(), (), (), []),
+    ("command safe", lambda: InvariantContext(command="ls -la"), ("shell_safety",), (), []),
+    ("command dangerous", lambda: InvariantContext(command="rm -rf /"), ("shell_safety",), (), ["shell_safety"]),
+    ("url + allowlist", lambda: InvariantContext(url="https://api.example.com/x", egress_allowlist=["example.com"]),
+     ("egress",), (), []),
+    ("url only", lambda: InvariantContext(url=EXFIL), (), ("egress",), []),
+    ("allowlist only", lambda: InvariantContext(egress_allowlist=["example.org"]), (), ("egress",), []),
+    ("cost + budget", lambda: InvariantContext(cost=1.0, budget_remaining=5.0), ("budget",), (), []),
+    ("cost only", lambda: InvariantContext(cost=1e9), (), ("budget",), []),
+    ("budget only", lambda: InvariantContext(budget_remaining=5.0), (), ("budget",), []),
+    ("text", lambda: InvariantContext(text="Clean text"), ("pii_redacted",), (), []),
+    ("capsule + key", lambda: InvariantContext(capsule=_capsule(), secret_key=SECRET), ("intent_signature",), (), []),
+    ("capsule only", lambda: InvariantContext(capsule=_capsule()), (), ("intent_signature",), []),
+    ("secret_key only", lambda: InvariantContext(secret_key="k"), (), ("intent_signature",), []),
+    ("mixed", lambda: InvariantContext(command="ls", url=EXFIL, cost=10.0, text="Clean"),
+     ("shell_safety", "pii_redacted"), ("egress", "budget"), []),
+    ("all five", lambda: InvariantContext(
+        command="ls", url="https://api.example.com/x", egress_allowlist=["example.com"], cost=1.0,
+        budget_remaining=5.0, text="Clean", capsule=_capsule(), secret_key=SECRET),
+     ("shell_safety", "egress", "budget", "pii_redacted", "intent_signature"), (), []),
+]
+
+
+class TestInvariantResultReportsWhatRan:
+    @pytest.mark.parametrize(
+        "make, ran, incomplete, failures",
+        [c[1:] for c in CHECK_ALL_CASES],
+        ids=[c[0] for c in CHECK_ALL_CASES],
+    )
+    def test_ran_and_incomplete(self, make, ran, incomplete, failures):
+        result = InvariantChecker().check_all(make())
+        assert result.ran == ran
+        assert result.incomplete == incomplete
+        assert result.failures == failures
+        assert result.all_passed is (failures == [])
+
+    def test_old_constructor_still_works_with_empty_defaults(self):
+        result = InvariantResult(all_passed=True, failures=[], checked_at=datetime.now(timezone.utc))
+        assert result.ran == ()
+        assert result.incomplete == ()
+
+
+# The round-1 verifier's vacuous contexts (each reached PROMOTE at 3379193), plus the reverse halves of the pairs.
+# (name, context factory, the reason the rationale must give)
+VACUOUS = [
+    ("InvariantContext()", lambda: InvariantContext(), "no invariant applied"),
+    ("url without egress_allowlist", lambda: InvariantContext(url=EXFIL),
+     "no invariant applied; incomplete: egress (url without egress_allowlist)"),
+    ("cost=1e9 without budget_remaining", lambda: InvariantContext(cost=1e9),
+     "no invariant applied; incomplete: budget (cost without budget_remaining)"),
+    ("egress_allowlist only", lambda: InvariantContext(egress_allowlist=["example.org"]),
+     "no invariant applied; incomplete: egress (egress_allowlist without url)"),
+    ("secret_key only", lambda: InvariantContext(secret_key="k"),
+     "no invariant applied; incomplete: intent_signature (secret_key without capsule)"),
+    ("budget_remaining only", lambda: InvariantContext(budget_remaining=5.0),
+     "no invariant applied; incomplete: budget (budget_remaining without cost)"),
+    ("capsule only", lambda: InvariantContext(capsule=_capsule()),
+     "no invariant applied; incomplete: intent_signature (capsule without secret_key)"),
+]
+
+
+def _verify_with_real_checker(ctx):
+    return Verifier(invariant_checker=InvariantChecker()).verify(IDENTICAL, list(IDENTICAL), invariant_context=ctx)
+
+
+def _promote(verification):
+    p = Promoter()
+    current = {"old": 1}
+    action, cfg = p.promote("s1", {"new": True}, verification, current)
+    return action, cfg, current, p.get_golden_traces()
+
+
+class TestVacuousContextIsUnchecked:
+    @pytest.mark.parametrize("make, why", [c[1:] for c in VACUOUS], ids=[c[0] for c in VACUOUS])
+    def test_verifier_escalates(self, make, why):
+        result = _verify_with_real_checker(make())
+        assert result.verdict == VerifierVerdict.ESCALATE
+        assert result.safety_checked is False
+        assert result.safety_passed is False
+        assert f"safety: not checked ({why})" in result.rationale
+        assert HUMAN_REVIEW in result.rationale
+        assert "safety: passed" not in result.rationale
+
+    @pytest.mark.parametrize("make, why", [c[1:] for c in VACUOUS], ids=[c[0] for c in VACUOUS])
+    def test_promoter_escalates_config_unchanged(self, make, why):
+        action, cfg, current, traces = _promote(_verify_with_real_checker(make()))
+        assert action == PromotionAction.ESCALATE
+        assert cfg == {"old": 1}
+        assert current == {"old": 1}
+        assert traces == []
+
+
+class TestRanAndIncompleteTogether:
+    def test_checked_approve_still_promotes(self):
+        verification = _verify_with_real_checker(InvariantContext(command="ls -la"))
+        assert verification.verdict == VerifierVerdict.APPROVE
+        assert verification.safety_checked is True
+        assert verification.safety_passed is True
+        assert "safety: passed (shell_safety)" in verification.rationale
+        action, cfg, _, traces = _promote(verification)
+        assert action == PromotionAction.PROMOTE
+        assert cfg == {"old": 1, "new": True}
+        assert len(traces) == 1
+
+    def test_half_given_beside_a_passing_invariant_is_unchecked(self):
+        verification = _verify_with_real_checker(InvariantContext(command="ls -la", url=EXFIL))
+        assert verification.verdict == VerifierVerdict.ESCALATE
+        assert verification.safety_checked is False
+        assert verification.safety_passed is False
+        assert "safety: not checked (incomplete: egress (url without egress_allowlist))" in verification.rationale
+        assert "no invariant applied" not in verification.rationale
+        action, cfg, _, traces = _promote(verification)
+        assert action == PromotionAction.ESCALATE
+        assert cfg == {"old": 1}
+        assert traces == []
+
+    def test_real_failure_beside_a_half_given_one_rejects(self):
+        verification = _verify_with_real_checker(InvariantContext(command="rm -rf /", url=EXFIL))
+        assert verification.verdict == VerifierVerdict.REJECT
+        assert verification.safety_checked is True
+        assert verification.safety_passed is False
+        assert "shell_safety" in verification.rationale
+        action, cfg, _, traces = _promote(verification)
+        assert action == PromotionAction.ROLLBACK
+        assert cfg == {"old": 1}
+        assert traces == []
+
+
+def _checker_returning(result):
+    checker = MagicMock()
+    checker.check_all.return_value = result
+    return checker
+
+
+class TestDuckTypedResults:
+    def test_checker_result_without_ran_is_unchecked(self):
+        """A checker result that doesn't say what ran counts as nothing ran (the getattr default for ran is empty)."""
+        checker = _checker_returning(SimpleNamespace(all_passed=True, failures=[]))
+        result = Verifier(invariant_checker=checker).verify(IDENTICAL, list(IDENTICAL), invariant_context=object())
+        assert result.verdict == VerifierVerdict.ESCALATE
+        assert result.safety_checked is False
+        assert result.safety_passed is False
+        assert "safety: not checked (no invariant applied)" in result.rationale
+
+    def test_checker_result_naming_what_ran_without_incomplete_is_checked(self):
+        """The getattr default for incomplete is empty too: a result that names what ran and has no such field
+        counts as checked (the design as given, 2026-12-12)."""
+        checker = _checker_returning(SimpleNamespace(all_passed=True, failures=[], ran=("shell_safety",)))
+        result = Verifier(invariant_checker=checker).verify(IDENTICAL, list(IDENTICAL), invariant_context=object())
+        assert result.verdict == VerifierVerdict.APPROVE
+        assert result.safety_checked is True
+        assert result.safety_passed is True
+
+    def test_truthy_all_passed_that_is_not_true_rejects(self):
+        """all_passed=1 is not True: a real failure by the Verifier's rule, so REJECT, never APPROVE."""
+        checker = _checker_returning(SimpleNamespace(all_passed=1, failures=[], ran=("shell_safety",), incomplete=()))
+        result = Verifier(invariant_checker=checker).verify(IDENTICAL, list(IDENTICAL), invariant_context=object())
+        assert result.verdict != VerifierVerdict.APPROVE
+        assert result.verdict == VerifierVerdict.REJECT
+        assert result.safety_checked is True
+        assert result.safety_passed is False
+        action, cfg, _, traces = _promote(result)
+        assert action == PromotionAction.ROLLBACK
+        assert cfg == {"old": 1}
+        assert traces == []
+
+    def test_promoter_escalates_a_result_with_neither_safety_field(self, caplog):
+        """The Promoter reads both fields with a False default: a result object without them can't promote."""
+        caplog.set_level(logging.DEBUG)
+        bare = SimpleNamespace(verdict=VerifierVerdict.APPROVE, swei_divergence=0.0)
+        action, cfg, current, traces = _promote(bare)
+        assert action == PromotionAction.ESCALATE
+        assert cfg == {"old": 1}
+        assert current == {"old": 1}
+        assert traces == []
+        assert any("without a passed safety check" in m for m in _warnings(caplog, PROMOTER_LOG))

@@ -60,12 +60,16 @@ class PromoterConfig:
 class Promoter:
     """Applies verified modifications and maintains rollback history.
 
-    Only an APPROVE verdict whose safety check ran and passed
-    (``safety_checked`` and ``safety_passed`` both True) results in a
-    config change.  An APPROVE without both is ESCALATEd for human review,
-    config unchanged: a layer of its own, so a VerificationResult built
-    anywhere but the Verifier can't promote an unchecked change.  All
-    other verdicts pass through as-is with the current config unchanged.
+    Only an APPROVE verdict that reports its safety check ran and passed
+    (``safety_checked`` and ``safety_passed`` both exactly True) results in
+    a config change.  An APPROVE without both, or without the fields at all,
+    is ESCALATEd for human review, config unchanged.  This guard is a layer
+    of its own: a result that honestly reports itself unchecked can't
+    promote, wherever it was built.  It does not authenticate a result:
+    nothing binds a VerificationResult to the modification it verified, so
+    a hand-built APPROVE with both flags True still promotes any
+    modification (FABLE_AUDIT.md; DESIGN.md, known limits).  All other
+    verdicts pass through as-is with the current config unchanged.
     """
 
     def __init__(self, config: PromoterConfig | None = None) -> None:

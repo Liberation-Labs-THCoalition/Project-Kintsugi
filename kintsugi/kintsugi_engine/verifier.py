@@ -4,12 +4,20 @@ The Verifier scores safety, quality, and alignment, then computes a
 behavioural divergence metric (SWEI) to decide whether a modification
 should be approved, rejected, extended, or escalated.
 
-A safety check that didn't run is not a safety check that passed: without
-both an invariant checker and an invariant context, the result says
-``safety_checked=False, safety_passed=False``, and a verification that would
-otherwise APPROVE is ESCALATEd for human review instead (CC's design call,
-2026-12-12; Thomas 11-15: "When something is unsafe: pause or contain it
-first, then make it robust").
+A safety check that didn't run is not a safety check that passed (CC's
+design call, 2026-12-12; Thomas 11-15: "When something is unsafe: pause or
+contain it first, then make it robust").  The result says
+``safety_checked=True`` only when an invariant checker and an invariant
+context were both given, the checker's result names at least one invariant
+that evaluated (``ran``), and it names none whose context was half given
+(``incomplete``).  An invariant that ran and failed REJECTs.  Anything short
+of a real check says ``safety_checked=False, safety_passed=False``, and a
+verification that would otherwise APPROVE is ESCALATEd for human review.
+
+What ``safety_checked`` does not mean: the invariant context comes from the
+caller and is not tied to the shadow outputs or to the modification, so any
+context with one passing invariant (``InvariantContext(command="ls -la")``)
+makes a verification "checked".  DESIGN.md lists this as a known limit.
 """
 
 from __future__ import annotations
@@ -38,9 +46,13 @@ class VerifierVerdict(str, Enum):
 class VerificationResult:
     """Immutable outcome of a verification pass.
 
-    ``safety_checked`` says whether the invariant check ran at all;
-    ``safety_passed`` is True only when it ran and every invariant passed.
-    An unchecked result is never ``safety_passed=True``.
+    ``safety_checked`` says the invariant check ran: a checker and a context
+    were given, at least one invariant evaluated, and none was half given.
+    ``safety_passed`` is True only when it ran and no invariant failed.
+    ``Verifier.verify`` never returns an unchecked result with
+    ``safety_passed=True``.  The dataclass doesn't enforce that, and nothing
+    binds a result to the modification it verified: a result built by hand
+    says whatever its builder wrote (DESIGN.md, known limits).
     """
 
     verdict: VerifierVerdict
@@ -110,16 +122,15 @@ class Verifier:
         cfg = self._config
         rationale_parts: List[str] = []
 
-        # 1. Safety check.  It runs only with both a checker and a context;
-        #    when it doesn't run, safety is unchecked, never passed.
-        safety_checked = (
-            invariant_context is not None and self._invariant_checker is not None
-        )
+        # 1. Safety check.  A real failure REJECTs.  Otherwise it counts as
+        #    checked only when a checker and a context are both given, the
+        #    checker names at least one invariant that ran, and none was half
+        #    given; anything less is unchecked, never passed.
+        safety_checked = False
         safety_passed = False
-        if safety_checked:
+        if invariant_context is not None and self._invariant_checker is not None:
             inv_result = self._invariant_checker.check_all(invariant_context)
-            safety_passed = inv_result.all_passed is True
-            if not safety_passed:
+            if inv_result.all_passed is not True:
                 rationale = f"Invariant failures: {inv_result.failures}"
                 logger.warning("Verification REJECT: %s", rationale)
                 return VerificationResult(
@@ -132,7 +143,23 @@ class Verifier:
                     rationale=rationale,
                     checked_at=datetime.now(timezone.utc),
                 )
-            rationale_parts.append("safety: passed")
+            # A result without these fields names nothing that ran: unchecked.
+            ran = tuple(getattr(inv_result, "ran", ()) or ())
+            incomplete = tuple(getattr(inv_result, "incomplete", ()) or ())
+            if ran and not incomplete:
+                safety_checked = True
+                safety_passed = True
+                rationale_parts.append(f"safety: passed ({', '.join(map(str, ran))})")
+            else:
+                why: List[str] = []
+                if not ran:
+                    why.append("no invariant applied")
+                if incomplete:
+                    why.append(
+                        "incomplete: "
+                        + ", ".join(_describe_incomplete(n, invariant_context) for n in incomplete)
+                    )
+                rationale_parts.append(f"safety: not checked ({'; '.join(why)})")
         else:
             missing = [
                 name
@@ -300,6 +327,28 @@ class Verifier:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+# The invariants that take a pair of context fields (kintsugi.security.invariants):
+# with one field of a pair and not the other, the invariant can't run.  Used only
+# to say why in the rationale; an unknown name is reported as it is.
+_PAIRED_FIELDS = {
+    "egress": ("url", "egress_allowlist"),
+    "budget": ("cost", "budget_remaining"),
+    "intent_signature": ("capsule", "secret_key"),
+}
+
+
+def _describe_incomplete(name: Any, context: Any) -> str:
+    """``egress (url without egress_allowlist)`` for a half-given pair, else the bare name."""
+    pair = _PAIRED_FIELDS.get(name) if isinstance(name, str) else None
+    if pair is None:
+        return str(name)
+    given = [f for f in pair if getattr(context, f, None) is not None]
+    if len(given) != 1:
+        return str(name)
+    missing = pair[1] if given[0] == pair[0] else pair[0]
+    return f"{name} ({given[0]} without {missing})"
+
 
 def _collect_keys(outputs: List[Dict[str, Any]]) -> set[str]:
     """Collect all dictionary keys from a list of output dicts."""

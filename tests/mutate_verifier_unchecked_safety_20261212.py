@@ -1,6 +1,9 @@
 """Mutants for fix/verifier-unchecked-safety-20261212: each guarantee broken on purpose in a frozen copy must fail a
 test's assertion.
 
+Round 1 (3379193): M1-M5.  Round 2: R1-R5 (a check counts only when InvariantResult names an invariant that ran and
+none half given), and V4/V5, the two mutants the round-1 verifier saw survive.
+
     python3 tests/mutate_verifier_unchecked_safety_20261212.py <commit> <new workdir> [mutant id ...]
 
 The machinery is round 5's (tests/mutate_orgscope_20261121.py): the tree frozen once with `git archive <commit>` into
@@ -27,7 +30,9 @@ _spec.loader.exec_module(r5)
 
 VERIFIER = "kintsugi/kintsugi_engine/verifier.py"
 PROMOTER = "kintsugi/kintsugi_engine/promoter.py"
+INVARIANTS = "kintsugi/security/invariants.py"
 TESTS = [
+    "tests/test_security_invariants.py",
     "tests/test_verifier_unchecked_safety.py",
     "tests/test_verifier.py",
     "tests/test_promoter.py",
@@ -67,17 +72,37 @@ GUARD = (
     "\n"
 )
 
+CHECKED_IF = "            if ran and not incomplete:\n"
+
 # (id, description, [(file, old, new), ...], tests)
 MUTANTS = [
-    ("1", "verifier: safety_passed defaults to True again", [(VERIFIER,
-        "        safety_passed = False\n        if safety_checked:\n",
-        "        safety_passed = True\n        if safety_checked:\n")], TESTS),
-    ("2", "verifier: the APPROVE -> ESCALATE downgrade deleted", [(VERIFIER, DOWNGRADE, "")], TESTS),
-    ("3", "promoter: the guard deleted", [(PROMOTER, GUARD, "")], TESTS),
-    ("4", "promoter: the guard checks safety_passed only", [(PROMOTER, BOTH,
+    ("M1", "verifier: safety_passed defaults to True again", [(VERIFIER,
+        "        safety_checked = False\n        safety_passed = False\n",
+        "        safety_checked = False\n        safety_passed = True\n")], TESTS),
+    ("M2", "verifier: the APPROVE -> ESCALATE downgrade deleted", [(VERIFIER, DOWNGRADE, "")], TESTS),
+    ("M3", "promoter: the guard deleted", [(PROMOTER, GUARD, "")], TESTS),
+    ("M4", "promoter: the guard checks safety_passed only", [(PROMOTER, BOTH,
         '            getattr(verification, "safety_passed", False) is True\n')], TESTS),
-    ("5", "promoter: the guard checks safety_checked only", [(PROMOTER, BOTH,
+    ("M5", "promoter: the guard checks safety_checked only", [(PROMOTER, BOTH,
         '            getattr(verification, "safety_checked", False) is True\n')], TESTS),
+    ("R1", "verifier: ran ignored (checked = no failures and nothing half given)", [(VERIFIER, CHECKED_IF,
+        "            if not incomplete:\n")], TESTS),
+    ("R2", "verifier: incomplete ignored (checked = something ran)", [(VERIFIER, CHECKED_IF,
+        "            if ran:\n")], TESTS),
+    ("R3", "verifier: the getattr default for ran made non-empty", [(VERIFIER,
+        'getattr(inv_result, "ran", ())', 'getattr(inv_result, "ran", ("shell_safety",))')], TESTS),
+    ("R3b", "verifier: the getattr default for incomplete made non-empty (fails closed; pins the design)", [(VERIFIER,
+        'getattr(inv_result, "incomplete", ())', 'getattr(inv_result, "incomplete", ("egress",))')], TESTS),
+    ("R4", "check_all: shell_safety no longer recorded in ran", [(INVARIANTS,
+        '            ran.append("shell_safety")\n', "")], TESTS),
+    ("R5", "check_all: egress's half-given case no longer recorded in incomplete", [(INVARIANTS,
+        '            incomplete.append("egress")\n', "            pass\n")], TESTS),
+    ("V4", "verifier: 'all_passed is not True' -> 'not bool(all_passed)'", [(VERIFIER,
+        "            if inv_result.all_passed is not True:\n",
+        "            if not bool(inv_result.all_passed):\n")], TESTS),
+    ("V5", "promoter: the guard's getattr defaults False -> True", [(PROMOTER, BOTH,
+        '            getattr(verification, "safety_checked", True) is True\n'
+        '            and getattr(verification, "safety_passed", True) is True\n')], TESTS),
 ]
 
 
@@ -138,7 +163,7 @@ def main() -> None:
                    "n_by_assertion": len(by_assertion), "other": other[:4]}
         shutil.rmtree(d)
         results["mutants"].append(row)
-        print(f"M{mid} {row['result']:<24} {why}  ({row.get('n_by_assertion', 0)} assertion fails)", flush=True)
+        print(f"{mid:<4} {row['result']:<24} {why}  ({row.get('n_by_assertion', 0)} assertion fails)", flush=True)
         for line in row.get("by_assertion", []):
             print(f"    {line}", flush=True)
         (work / "results.json").write_text(json.dumps(results, indent=1))

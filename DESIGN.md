@@ -510,9 +510,19 @@ kintsugi/
    - Regression check: did Shadow fail where Primary succeeded?
    - SWEI calculation: degree of behavioral divergence (empirical metric)
    - Verdict: APPROVE / REJECT / EXTEND / ESCALATE with rationale
-   - A safety check that didn't run (no invariant checker or no invariant context) is reported as
-     `safety_checked=False, safety_passed=False`, and a verification that would otherwise APPROVE is ESCALATEd for
-     human review instead (2026-12-12)
+   - Safety counts as checked (`safety_checked=True`) only when an invariant checker and an invariant context were
+     both given, the checker's result names at least one invariant that ran (`InvariantResult.ran`), and none whose
+     context was half given (`InvariantResult.incomplete`). An invariant that ran and failed REJECTs. Anything less
+     (no checker, no context, a context under which no invariant applies, a half-given pair, a checker result without
+     those fields) is reported as `safety_checked=False, safety_passed=False`, and a verification that would
+     otherwise APPROVE is ESCALATEd for human review instead (2026-12-12)
+   - Known limits, not fixed (2026-12-12):
+     - `safety_checked` means "an invariant ran on the context the caller gave", not "the shadow's actions were
+       checked". The `InvariantContext` is not tied to the shadow outputs or to the modification being verified, so a
+       trivially safe context (`InvariantContext(command="ls -la")`) makes any verification "checked".
+     - A `VerificationResult` is not bound to its modification (FABLE_AUDIT.md: "nothing binds the
+       `VerificationResult` to the modification it supposedly verified; a hand-built APPROVE promotes anything"). A
+       hand-built APPROVE with `safety_checked` and `safety_passed` both True still promotes any modification.
 
 3. **Formal Invariants** (`security/invariants.py`):
    - Boolean checks independent of Verifier LLM:
@@ -522,11 +532,15 @@ kintsugi/
      - PII: redaction validated yes/no
      - Intent: signature valid yes/no
    - Any invariant failure → automatic REJECT regardless of Verifier
+   - `check_all` names the invariants that ran (`ran`) and those whose pair of fields was half given (`incomplete`:
+     url or egress_allowlist alone, cost or budget_remaining alone, capsule or secret_key alone). With no applicable
+     invariant it still returns `all_passed=True`, which is why the Verifier reads `ran` (2026-12-12)
 
 4. **Promoter** (`kintsugi_engine/promoter.py`):
-   - APPROVE: hot-swap Primary config, log golden trace to Temporal Memory, only when the verification's safety check
-     ran and passed (`safety_checked` and `safety_passed`); an APPROVE without both is ESCALATEd, config unchanged
-     (2026-12-12)
+   - APPROVE: hot-swap Primary config, log golden trace to Temporal Memory, only when the verification reports its
+     safety check ran and passed (`safety_checked` and `safety_passed` both exactly True); an APPROVE without both,
+     or without the fields, is ESCALATEd, config unchanged (2026-12-12). The Promoter trusts what the result reports:
+     it doesn't re-check safety or bind the result to the modification (see the Verifier's known limits)
    - REJECT: discard modification, log rejection reason
    - EXTEND: increase evaluation window, continue
    - ESCALATE: create Consensus Gate item
