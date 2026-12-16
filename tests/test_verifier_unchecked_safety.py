@@ -490,3 +490,25 @@ class TestRoundTwoNits:
         assert action == PromotionAction.ESCALATE
         assert cfg == {"old": 1}
         assert traces == []
+
+
+def test_known_invariants_are_exactly_the_names_check_all_emits():
+    """Vera's review (2026-12-16): _KNOWN_INVARIANTS is a second copy of the names check_all emits. A rename in
+    invariants.py would fail safe (an unknown name counts as unchecked, so ESCALATE) but silently. With every field
+    of the context set, check_all runs every invariant, so the names it reports must equal the verifier's set."""
+    from kintsugi.kintsugi_engine.verifier import _KNOWN_INVARIANTS
+
+    ctx = InvariantContext(
+        command="ls -la",
+        url="https://example.org/x",
+        egress_allowlist=["example.org"],
+        cost=1.0,
+        budget_remaining=10.0,
+        text="no personal data here",
+        capsule=_capsule(),
+        secret_key=SECRET,
+    )
+    result = InvariantChecker().check_all(ctx)
+    assert result.incomplete == ()
+    assert set(result.ran) == set(_KNOWN_INVARIANTS)
+    assert len(result.ran) == len(_KNOWN_INVARIANTS)

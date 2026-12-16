@@ -524,6 +524,10 @@ kintsugi/
      - A `VerificationResult` is not bound to its modification (FABLE_AUDIT.md: "nothing binds the
        `VerificationResult` to the modification it supposedly verified; a hand-built APPROVE promotes anything"). A
        hand-built APPROVE with `safety_checked` and `safety_passed` both True still promotes any modification.
+     - **Nothing in `kintsugi/` calls `Verifier.verify` or `Promoter` yet** (Vera's review, 2026-12-16: no caller
+       outside the tests). So this fix changes no live behaviour today. Whoever wires them in: a caller that passes no
+       `invariant_context` gets ESCALATE on every verification, by design (unchecked never APPROVEs). Pass the context
+       for the actions you want checked, or expect every one to go to the Consensus Gate.
 
 3. **Formal Invariants** (`security/invariants.py`):
    - Boolean checks independent of Verifier LLM:
